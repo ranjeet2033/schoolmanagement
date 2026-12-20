@@ -89,7 +89,7 @@
                 </button>
             </form>
 
-            @if(app()->environment('local') && \App\Models\User::exists())
+            @if(\App\Http\Controllers\ErpController::demoLoginAvailable())
                 <div class="auth-divider"><span>OR</span></div>
 
                 <div class="auth-demo-head">

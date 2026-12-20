@@ -117,19 +117,29 @@ class ErpController extends Controller
         return view('erp.dashboard', compact('stats', 'activity', 'schools', 'fees'));
     }
 
+    public const DEMO_ACCOUNTS = [
+        'Super Admin' => 'superadmin@example.com',
+        'School Admin' => 'schooladmin@example.com',
+        'Branch Admin' => 'branchadmin@example.com',
+        'Teacher' => 'teacher@example.com',
+        'Accountant' => 'accountant@example.com',
+        'Student / Parent' => 'student@example.com',
+    ];
+
+    public static function demoLoginAvailable(): bool
+    {
+        if (! (app()->environment('local') || config('app.demo_login', true))) {
+            return false;
+        }
+
+        return User::whereIn('email', array_values(self::DEMO_ACCOUNTS))->exists();
+    }
+
     public function quickLogin(Request $request)
     {
-        abort_unless(app()->environment('local'), 404);
-        $demoAccounts = [
-            'Super Admin' => 'superadmin@example.com',
-            'School Admin' => 'schooladmin@example.com',
-            'Branch Admin' => 'branchadmin@example.com',
-            'Teacher' => 'teacher@example.com',
-            'Accountant' => 'accountant@example.com',
-            'Student / Parent' => 'student@example.com',
-        ];
+        abort_unless(app()->environment('local') || config('app.demo_login', true), 404);
         $role = (string) $request->input('role');
-        $email = $demoAccounts[$role] ?? null;
+        $email = self::DEMO_ACCOUNTS[$role] ?? null;
         $user = $email ? User::where('email', $email)->first() : null;
         abort_unless($user, 404, 'Explicit demo account not found.');
         if ($err = \App\Support\SchoolContext::statusError($user)) {

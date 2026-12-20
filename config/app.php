@@ -28,6 +28,8 @@ return [
 
     'env' => env('APP_ENV', 'production'),
 
+    'demo_login' => env('DEMO_LOGIN_ENABLED', true),
+
     /*
     |--------------------------------------------------------------------------
     | Application Debug Mode
