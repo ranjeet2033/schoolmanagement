@@ -198,8 +198,9 @@
     @if($selectedStudent)
         @php
             $sAssigned = (float) $studentFees->sum('amount');
-            $sPaid = (float) $studentFees->where('status', 'Paid')->sum('amount');
-            $sBalance = (float) $studentFees->where('status', 'Pending')->sum('amount');
+            $sConcession = (float) $studentFees->sum(fn ($f) => (float) ($f->discount_amount ?? 0));
+            $sPaid = (float) $studentFees->where('status', 'Paid')->sum(fn ($f) => (float) ($f->paid_amount ?? \App\Support\FeeDiscountHelper::netPayable($f)));
+            $sBalance = (float) $studentFees->where('status', 'Pending')->sum(fn ($f) => \App\Support\FeeDiscountHelper::netPayable($f));
             $paidCount = $studentFees->where('status', 'Paid')->count();
             $walletBal = (float) (\Illuminate\Support\Facades\DB::table('canteen_wallets')->where('student_id', $selectedStudent->id)->value('balance') ?? 0);
         @endphp
@@ -244,7 +245,7 @@
                 <div class="fee-kpi-6">
                     <div class="fkpi" style="background:#f8fafc;border-color:#e2e8f0"><small>TOTAL ASSIGNED</small><strong>₹{{ number_format($sAssigned, 2) }}</strong></div>
                     <div class="fkpi" style="background:#ecfdf5;border-color:#bbf7d0"><small style="color:#15803d">TOTAL PAID</small><strong style="color:#16a34a">₹{{ number_format($sPaid, 2) }}</strong></div>
-                    <div class="fkpi" style="background:#fefce8;border-color:#fde68a"><small style="color:#a16207">CONCESSION</small><strong style="color:#ca8a04">₹0.00</strong></div>
+                    <div class="fkpi" style="background:#fefce8;border-color:#fde68a"><small style="color:#a16207">CONCESSION</small><strong style="color:#ca8a04">₹{{ number_format($sConcession, 2) }}</strong></div>
                     <div class="fkpi" style="background:#fff7ed;border-color:#fed7aa"><small style="color:#c2410c">FINE</small><strong style="color:#ea580c">₹0.00</strong></div>
                     <div class="fkpi" style="background:#fef2f2;border-color:#fecaca"><small style="color:#b91c1c">BALANCE DUE</small><strong style="color:#dc2626">₹{{ number_format($sBalance, 2) }}</strong></div>
                     <div class="fkpi" style="background:#f0f9ff;border-color:#bae6fd"><small style="color:#0369a1">WALLET BALANCE</small><strong style="color:#0284c7">₹{{ number_format($walletBal, 2) }}</strong></div>
@@ -257,8 +258,21 @@
             <input type="hidden" name="student_id" value="{{ $selectedStudent->id }}">
 
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px">
-                @if($sBalance > 0 && auth()->user()->hasPermission('records.write'))
-                    <button type="submit" class="button" style="background:#38bdf8;color:#fff;border-radius:8px;box-shadow:0 4px 12px rgba(56,189,248,.28)"><x-erp-icon name="check"/> Collect Selected</button>
+                @if($studentFees->where('status', 'Pending')->isNotEmpty() && auth()->user()->hasPermission('records.write'))
+                    <div class="row-actions" style="gap:8px;flex-wrap:wrap">
+                        <button type="submit" class="button" style="background:#38bdf8;color:#fff;border-radius:8px;box-shadow:0 4px 12px rgba(56,189,248,.28)"><x-erp-icon name="check"/> Collect Selected</button>
+                        @if($feeDiscounts->isNotEmpty())
+                            <select name="discount_id" style="min-height:36px;padding:4px 10px;border:1px solid var(--line);border-radius:8px;font-size:12.5px">
+                                <option value="">— No Discount —</option>
+                                @foreach($feeDiscounts as $fd)
+                                    <option value="{{ $fd->id }}" @selected(($selectedDiscountId ?? 0) == $fd->id)>
+                                        {{ $fd->name }} ({{ $fd->code }} · {{ $fd->discount_type === 'Percentage' ? rtrim(rtrim(number_format((float) $fd->value, 2), '0'), '.').'%' : '₹'.number_format((float) $fd->value, 2) }})
+                                    </option>
+                                @endforeach
+                            </select>
+                            <button type="submit" formaction="{{ route('suite.fees.discounts.apply') }}" class="button secondary" style="min-height:36px">Apply Discount</button>
+                        @endif
+                    </div>
                 @else
                     <span class="badge green">All fees settled</span>
                 @endif
@@ -294,7 +308,13 @@
                         </thead>
                         <tbody>
                             @forelse($studentFees as $f)
-                                @php $isPaid = $f->status === 'Paid'; @endphp
+                                @php
+                                    $isPaid = $f->status === 'Paid';
+                                    $fDiscount = (float) ($f->discount_amount ?? 0);
+                                    $fNet = \App\Support\FeeDiscountHelper::netPayable($f);
+                                    $fPaid = $isPaid ? (float) ($f->paid_amount ?? $fNet) : 0.0;
+                                    $fBal = $isPaid ? 0.0 : $fNet;
+                                @endphp
                                 <tr style="background:{{ $isPaid ? '#dcfce7' : '#fee2e2' }}">
                                     <td>
                                         @if(!$isPaid)
@@ -307,10 +327,10 @@
                                     <td>{{ \Illuminate\Support\Carbon::parse($f->day)->format('d M, Y') }}</td>
                                     <td><span class="badge {{ $isPaid ? 'green' : 'rose' }}">{{ $isPaid ? 'Paid' : 'Unpaid' }}</span></td>
                                     <td><strong>₹{{ number_format($f->amount, 2) }}</strong></td>
-                                    <td>₹{{ number_format($isPaid ? $f->amount : 0, 2) }}</td>
+                                    <td>₹{{ number_format($fPaid, 2) }}</td>
+                                    <td>₹{{ number_format($fDiscount, 2) }}@if(!empty($f->discount_code)) <small class="badge gray">{{ $f->discount_code }}</small>@endif</td>
                                     <td>₹0.00</td>
-                                    <td>₹0.00</td>
-                                    <td><strong>₹{{ number_format($isPaid ? 0 : $f->amount, 2) }}</strong></td>
+                                    <td><strong>₹{{ number_format($fBal, 2) }}</strong></td>
                                     <td>
                                         @if($isPaid && auth()->user()->hasPermission('records.write'))
                                             <button type="submit" formaction="{{ route('suite.fees.revert', $f->id) }}" class="text-link" style="background:none;border:0;color:#d97706">Revert</button>
@@ -329,7 +349,7 @@
                                     <td colspan="4">Sub-Total ({{ $studentFees->count() }})</td>
                                     <td>₹{{ number_format($sAssigned, 2) }}</td>
                                     <td style="color:#16a34a">₹{{ number_format($sPaid, 2) }}</td>
-                                    <td>₹0.00</td>
+                                    <td>₹{{ number_format($sConcession, 2) }}</td>
                                     <td>₹0.00</td>
                                     <td style="color:#dc2626">₹{{ number_format($sBalance, 2) }}</td>
                                     <td></td>

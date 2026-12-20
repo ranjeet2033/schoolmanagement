@@ -123,7 +123,9 @@
                             <a class="nav-sublink {{ $ftab === 'due-slip' ? 'active' : '' }}" href="{{ route('suite.fees.workspace', ['tab' => 'due-slip']) }}">» {{ __('Generate Due Slip') }}</a>
                             <a class="nav-sublink {{ $ftab === 'due-history' ? 'active' : '' }}" href="{{ route('suite.fees.workspace', ['tab' => 'due-history']) }}">» {{ __('Due Slip History') }}</a>
                             <a class="nav-sublink {{ $ftab === 'audit' ? 'active' : '' }}" href="{{ route('suite.fees.workspace', ['tab' => 'audit']) }}">» {{ __('Fee Data Audit') }}</a>
-                            <a class="nav-sublink {{ request()->routeIs('suite.import-hub') ? 'active' : '' }}" href="{{ route('suite.import-hub') }}">» {{ __('Import Center') }}</a>
+                            @if(\App\Support\ImportUndoAuth::canAccessImportHub($u))
+                                <a class="nav-sublink {{ request()->routeIs('suite.import-hub') ? 'active' : '' }}" href="{{ route('suite.import-hub') }}">» {{ __('Import Center') }}</a>
+                            @endif
                         @endif
                         @if($u->hasPermission('module.late_fine_rules'))
                             <a class="nav-sublink {{ request()->route('module') === 'late_fine_rules' ? 'active' : '' }}" href="{{ route('erp.index', 'late_fine_rules') }}">» {{ __('Late Fine Rules') }}</a>
@@ -150,8 +152,8 @@
                         ['suite.canteen-pos', 'Canteen POS', 'wallet', 'amber', $u->hasPermission('module.canteen_wallets')],
                         ['suite.id-cards', 'ID Cards', 'user', 'blue', $u->hasPermission('module.students')],
                         ['suite.ai-assistant', 'AI Assistant', 'activity', 'rose', true],
-                        ['suite.import-hub', 'Import Hub', 'database', 'green', $u->hasPermission('records.write')],
-                        ['suite.undo-center', 'Undo Center', 'lock', 'amber', $u->hasPermission('records.write')],
+                        ['suite.import-hub', 'Import Hub', 'database', 'green', \App\Support\ImportUndoAuth::canAccessImportHub($u)],
+                        ['suite.undo-center', 'Undo Center', 'lock', 'amber', \App\Support\ImportUndoAuth::canAccessUndoCenter($u)],
                         ['suite.apps-center', 'Apps Center', 'globe', 'cyan', true],
                         ['suite.certificates', 'Certificates', 'file', 'violet', $u->hasPermission('module.results')],
                         ['suite.lab-desk', 'Lab Issue Desk', 'puzzle', 'green', $u->hasPermission('module.labs')],
@@ -202,7 +204,16 @@
                     'ur' => 'اردو (Urdu)',
                 ];
                 $currentLocale = app()->getLocale();
-                $recentAlerts = \Illuminate\Support\Facades\DB::table('erp_activity')->latest('id')->limit(5)->get();
+                $notifSid = \App\Support\SchoolContext::userScope($u) === 'school'
+                    ? ($u->school_id ? (int) $u->school_id : -1)
+                    : (session('impersonating_school_id') ? (int) session('impersonating_school_id') : null);
+                $recentAlerts = $notifSid === -1
+                    ? collect()
+                    : \Illuminate\Support\Facades\DB::table('erp_activity')
+                        ->when($notifSid !== null, fn ($q) => $q->where('school_id', $notifSid))
+                        ->latest('id')
+                        ->limit(5)
+                        ->get();
                 $lastReadNotifId = (int) (session('notif_last_read_id') ?: request()->cookie('notif_last_read_id', 0));
                 $unreadAlertsCount = $recentAlerts->where('id', '>', $lastReadNotifId)->count();
             @endphp

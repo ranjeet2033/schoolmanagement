@@ -14,7 +14,11 @@ class RolesPermissionsTest extends TestCase
 
     public function test_all_six_roles_are_seeded_and_enforce_permissions(): void
     {
-        $this->seed(RolesAndPermissionsSeeder::class);
+        DB::table('schools')->insert([
+            'name' => 'Test Campus', 'city' => 'Pune', 'email' => 'campus@school.edu', 'status' => 'Active',
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+        app(RolesAndPermissionsSeeder::class)->run(true);
 
         $this->assertDatabaseCount('roles', 6);
         foreach (['Super Admin', 'School Admin', 'Branch Admin', 'Teacher', 'Accountant', 'Student / Parent'] as $role) {
@@ -71,7 +75,7 @@ class RolesPermissionsTest extends TestCase
     {
         $this->app->instance('env', 'local');
         $this->withoutMiddleware(\Illuminate\Foundation\Http\Middleware\ValidateCsrfToken::class);
-        $this->seed(RolesAndPermissionsSeeder::class);
+        app(RolesAndPermissionsSeeder::class)->run(true);
 
         $this->get(route('login'))->assertOk()->assertSee('Quick Demo Login')->assertSee('School Admin');
         $this->post(route('quick-login'), ['role' => 'Accountant'])->assertRedirect(route('dashboard'));
@@ -81,7 +85,11 @@ class RolesPermissionsTest extends TestCase
 
     public function test_custom_role_creation_and_strict_module_permission_enforcement(): void
     {
-        $this->seed(RolesAndPermissionsSeeder::class);
+        $schoolId = DB::table('schools')->insertGetId([
+            'name' => 'Custom Role School', 'city' => 'Pune', 'email' => 'custom@school.edu', 'status' => 'Active',
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+        app(RolesAndPermissionsSeeder::class)->run(true);
         $superAdmin = User::where('role', 'Super Admin')->firstOrFail();
         $libraryPermId = DB::table('permissions')->where('slug', 'module.library')->value('id');
         $writePermId = DB::table('permissions')->where('slug', 'records.write')->value('id');
@@ -103,6 +111,7 @@ class RolesPermissionsTest extends TestCase
             'name' => 'Maya Librarian',
             'email' => 'maya.lib@school.edu',
             'role' => 'Librarian',
+            'school_id' => $schoolId,
             'password' => 'SecretPass123!',
         ])->assertRedirect();
 
@@ -141,7 +150,8 @@ class RolesPermissionsTest extends TestCase
         $this->delete(route('platform.settings.roles.delete', $superRoleId))->assertRedirect();
         $this->assertDatabaseHas('roles', ['id' => $superRoleId]);
 
-        $this->delete(route('platform.settings.roles.delete', $librarianRoleId))->assertRedirect();
+        $teacherRoleId = DB::table('roles')->where('slug', 'teacher')->value('id');
+        $this->delete(route('platform.settings.roles.delete', $librarianRoleId), ['reassign_role_id' => $teacherRoleId])->assertRedirect();
         $this->assertDatabaseMissing('roles', ['id' => $librarianRoleId]);
     }
 
@@ -169,14 +179,15 @@ class RolesPermissionsTest extends TestCase
             'created_at' => now(), 'updated_at' => now(),
         ]);
 
-        $this->seed(RolesAndPermissionsSeeder::class);
+        app(RolesAndPermissionsSeeder::class)->run(true);
         $schoolAdmin = User::where('role', 'School Admin')->firstOrFail();
 
         $this->actingAs($schoolAdmin)
             ->get(route('dashboard'))
             ->assertOk()
             ->assertSee('SCHOOL WORKSPACE')
-            ->assertSee('Rohan Verma')
+            ->assertDontSee('Rohan Verma')
+            ->assertSee('Student dates of birth are not recorded yet.')
             ->assertSee('Annual Sports Day')
             ->assertSee('Mid Term')
             ->assertSee('Financial Performance')
@@ -196,7 +207,7 @@ class RolesPermissionsTest extends TestCase
             'created_at' => now(),
             'updated_at' => now(),
         ]);
-        $this->seed(RolesAndPermissionsSeeder::class);
+        app(RolesAndPermissionsSeeder::class)->run(true);
         $schoolBId = DB::table('schools')->insertGetId([
             'name' => 'School B Academy',
             'city' => 'Mumbai',
@@ -259,7 +270,7 @@ class RolesPermissionsTest extends TestCase
             'status' => 'Enrolled', 'created_at' => now(), 'updated_at' => now(),
         ]);
 
-        $this->seed(RolesAndPermissionsSeeder::class);
+        app(RolesAndPermissionsSeeder::class)->run(true);
         $accountant = User::where('role', 'Accountant')->firstOrFail();
         $teacher = User::where('role', 'Teacher')->firstOrFail();
 
@@ -356,9 +367,18 @@ class RolesPermissionsTest extends TestCase
             ],
         ]);
 
-        $this->seed(RolesAndPermissionsSeeder::class);
+        app(RolesAndPermissionsSeeder::class)->run(true);
         $studentUser = User::where('role', 'Student / Parent')->firstOrFail();
         $studentUser->update(['school_id' => $schoolId]);
+        DB::table('student_user_links')->insert([
+            'school_id' => $schoolId,
+            'user_id' => $studentUser->id,
+            'student_id' => $ownStudentId,
+            'relationship' => 'student',
+            'verified_at' => now(),
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
 
         $this->actingAs($studentUser);
 

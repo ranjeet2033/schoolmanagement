@@ -11,34 +11,123 @@ class ExtendedSuiteController extends Controller
     // ─── PHASE A: LMS, CBT ATTEMPT & CERTIFICATE GENERATOR ─────────────────────
     public function courseEnroll(Request $request, int $id)
     {
-        DB::table('online_courses')->find($id) ?? abort(404);
+        $course = DB::table('online_courses')->find($id) ?? abort(404);
+        \App\Support\SchoolContext::enforce((int) $course->school_id);
         $data = $request->validate([
             'student_id' => 'required|exists:students,id',
             'coupon_code' => 'nullable|string|max:40',
         ]);
-        DB::table('course_enrollments')->updateOrInsert(
-            ['online_course_id' => $id, 'student_id' => $data['student_id']],
-            ['coupon_code' => $data['coupon_code'] ?? null, 'progress_percent' => 10, 'updated_at' => now(), 'created_at' => now()]
-        );
+        $student = DB::table('students')->whereNull('deleted_at')->find($data['student_id']) ?? abort(404);
+        \App\Support\SchoolContext::enforce((int) $student->school_id);
+        if ((int) $student->school_id !== (int) $course->school_id) {
+            abort(403, 'Selected student does not belong to this course school.');
+        }
+
+        $outcome = DB::transaction(function () use ($id, $course, $student, $data) {
+            $existing = DB::table('course_enrollments')
+                ->where('online_course_id', $id)
+                ->where('student_id', $student->id)
+                ->lockForUpdate()
+                ->first();
+
+            if ($existing) {
+                $preservedProgress = $existing->completed_at !== null
+                    ? 100
+                    : max(10, (int) $existing->progress_percent);
+
+                $updates = ['updated_at' => now()];
+                if (!empty($data['coupon_code']) && empty($existing->coupon_code)) {
+                    $updates['coupon_code'] = $data['coupon_code'];
+                }
+                if ((int) $existing->progress_percent !== $preservedProgress) {
+                    $updates['progress_percent'] = $preservedProgress;
+                }
+                if (count($updates) > 1) {
+                    DB::table('course_enrollments')->where('id', $existing->id)->update($updates);
+                }
+
+                return ['existing' => true, 'progress' => $preservedProgress];
+            }
+
+            DB::table('course_enrollments')->insert([
+                'online_course_id' => $id,
+                'student_id' => $student->id,
+                'coupon_code' => $data['coupon_code'] ?? null,
+                'progress_percent' => 10,
+                'completed_at' => null,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+            \App\Support\ActivityLog::record(
+                "Enrolled student #{$student->id} in course '{$course->name}'",
+                (int) $course->school_id
+            );
+
+            return ['existing' => false, 'progress' => 10];
+        });
+
+        if ($outcome['existing']) {
+            return back()->with('status', "Student already enrolled (progress {$outcome['progress']}% preserved).");
+        }
+
         return back()->with('status', 'Student enrolled in course.');
     }
 
     public function courseComplete(int $enrollmentId)
     {
-        DB::table('course_enrollments')->where('id', $enrollmentId)->update([
-            'progress_percent' => 100,
-            'completed_at' => now(),
-            'updated_at' => now(),
-        ]);
+        $enrollment = DB::table('course_enrollments')
+            ->join('online_courses', 'online_courses.id', '=', 'course_enrollments.online_course_id')
+            ->where('course_enrollments.id', $enrollmentId)
+            ->select('course_enrollments.*', 'online_courses.school_id', 'online_courses.name as course_name')
+            ->first() ?? abort(404);
+        \App\Support\SchoolContext::enforce((int) $enrollment->school_id);
+
+        $alreadyCompleted = DB::transaction(function () use ($enrollmentId, $enrollment) {
+            $locked = DB::table('course_enrollments')->where('id', $enrollmentId)->lockForUpdate()->first() ?? abort(404);
+            if ($locked->completed_at !== null && (int) $locked->progress_percent === 100) {
+                return true;
+            }
+
+            DB::table('course_enrollments')->where('id', $enrollmentId)->update([
+                'progress_percent' => 100,
+                'completed_at' => $locked->completed_at ?? now(),
+                'updated_at' => now(),
+            ]);
+
+            \App\Support\ActivityLog::record(
+                "Completed course '{$enrollment->course_name}' for enrollment #{$enrollmentId}",
+                (int) $enrollment->school_id
+            );
+
+            return false;
+        });
+
+        if ($alreadyCompleted) {
+            return back()->with('status', 'Course already completed — QR certificate preserved.');
+        }
+
         return back()->with('status', 'Course marked 100% complete — QR certificate unlocked.');
     }
 
     public function certificateGenerator(Request $request)
     {
-        $students = DB::table('students')->whereNull('deleted_at')->orderBy('name')->get();
+        $sid = $this->activeSchoolId();
+        $linkedIds = Auth::user()?->linkedStudentIds();
+
+        if ($linkedIds !== null && $request->filled('student_id') && !in_array($request->integer('student_id'), $linkedIds, true)) {
+            abort(403, 'You can only view certificates for your linked student(s).');
+        }
+
+        $students = DB::table('students')
+            ->when($sid, fn ($q) => $q->where('school_id', $sid))
+            ->when($linkedIds !== null, fn ($q) => empty($linkedIds) ? $q->whereRaw('1 = 0') : $q->whereIn('id', $linkedIds))
+            ->whereNull('deleted_at')
+            ->orderBy('name')
+            ->get();
         $templates = DB::table('ready_templates')->orderBy('title')->get();
         $studentId = $request->integer('student_id') ?: $students->first()?->id;
-        $student = $studentId ? DB::table('students')->find($studentId) : null;
+        $student = $studentId ? $students->firstWhere('id', $studentId) : null;
         $school = $student ? DB::table('schools')->find($student->school_id) : null;
         $class = $student ? DB::table('classes')->find($student->class_id) : null;
         $selectedTpl = $request->query('template', 'Bonafide Student Certificate');
@@ -47,24 +136,112 @@ class ExtendedSuiteController extends Controller
 
     public function examAttempt(int $id)
     {
+        $user = Auth::user();
         $exam = DB::table('online_exams')->find($id) ?? abort(404);
-        $questions = DB::table('online_exam_questions')->where('online_exam_id', $id)->orderBy('id')->get();
-        $students = DB::table('students')->where('school_id', $exam->school_id)->whereNull('deleted_at')->get();
+        $sid = \App\Support\SchoolContext::resolve($user);
+        if ($sid && (int) $exam->school_id !== $sid) {
+            abort(403, 'You cannot access an exam from another school.');
+        }
+
+        $isStaffReviewer = $user && !$user->isStudentParent() && $user->hasPermission('records.write');
+
+        if ($user && $user->isStudentParent()) {
+            $linkedIds = $user->linkedStudentIds() ?? [];
+            $students = empty($linkedIds)
+                ? collect()
+                : DB::table('students')
+                    ->whereIn('id', $linkedIds)
+                    ->where('school_id', $exam->school_id)
+                    ->whereNull('deleted_at')
+                    ->when($exam->class_id, fn ($q) => $q->where('class_id', $exam->class_id))
+                    ->orderBy('name')
+                    ->get();
+
+            if ($students->isEmpty()) {
+                abort(403, 'You are not eligible for this online exam.');
+            }
+        } else {
+            $students = DB::table('students')
+                ->where('school_id', $exam->school_id)
+                ->when($exam->class_id, fn ($q) => $q->where('class_id', $exam->class_id))
+                ->whereNull('deleted_at')
+                ->orderBy('name')
+                ->get();
+        }
+
+        $questionCols = $isStaffReviewer
+            ? ['id', 'online_exam_id', 'question', 'option_a', 'option_b', 'option_c', 'option_d', 'correct_option', 'marks']
+            : ['id', 'online_exam_id', 'question', 'option_a', 'option_b', 'option_c', 'option_d', 'marks'];
+
+        $questions = DB::table('online_exam_questions')
+            ->where('online_exam_id', $id)
+            ->orderBy('id')
+            ->get($questionCols);
+
+        $eligibleIds = $students->pluck('id')->all();
         $attempts = DB::table('online_exam_attempts')
             ->join('students', 'students.id', '=', 'online_exam_attempts.student_id')
             ->where('online_exam_id', $id)
+            ->when(!$isStaffReviewer, fn ($q) => empty($eligibleIds) ? $q->whereRaw('1 = 0') : $q->whereIn('online_exam_attempts.student_id', $eligibleIds))
             ->select('online_exam_attempts.*', 'students.name as student_name')
-            ->latest('online_exam_attempts.id')->get();
-        return view('suite.exam-attempt', compact('exam', 'questions', 'students', 'attempts'));
+            ->latest('online_exam_attempts.id')
+            ->get();
+
+        return view('suite.exam-attempt', compact('exam', 'questions', 'students', 'attempts', 'isStaffReviewer'));
     }
 
     public function examSubmit(Request $request, int $id)
     {
+        $user = Auth::user();
         $exam = DB::table('online_exams')->find($id) ?? abort(404);
-        $data = $request->validate([
-            'student_id' => 'required|exists:students,id',
-            'answers' => 'required|array',
-        ]);
+        $sid = \App\Support\SchoolContext::resolve($user);
+        if ($sid && (int) $exam->school_id !== $sid) {
+            abort(403, 'You cannot submit an exam from another school.');
+        }
+
+        $isStaffReviewer = $user && !$user->isStudentParent() && $user->hasPermission('records.write');
+
+        if ($user && $user->isStudentParent()) {
+            $linkedIds = $user->linkedStudentIds() ?? [];
+            $eligibleStudents = empty($linkedIds)
+                ? collect()
+                : DB::table('students')
+                    ->whereIn('id', $linkedIds)
+                    ->where('school_id', $exam->school_id)
+                    ->whereNull('deleted_at')
+                    ->when($exam->class_id, fn ($q) => $q->where('class_id', $exam->class_id))
+                    ->get(['id']);
+
+            if ($eligibleStudents->isEmpty()) {
+                abort(403, 'You are not eligible for this online exam.');
+            }
+
+            $eligibleIds = $eligibleStudents->pluck('id')->map(fn ($v) => (int) $v)->all();
+            if ($request->filled('student_id') && !in_array($request->integer('student_id'), $eligibleIds, true)) {
+                abort(403, 'You can only submit attempts for your own eligible student record.');
+            }
+
+            $data = $request->validate([
+                'answers' => 'required|array',
+            ]);
+            $targetStudentId = $request->integer('student_id') ?: $eligibleIds[0];
+        } else {
+            abort_unless($isStaffReviewer, 403, 'You do not have permission to submit attempts for other students.');
+            $data = $request->validate([
+                'student_id' => 'required|exists:students,id',
+                'answers' => 'required|array',
+            ]);
+            $targetStudentId = (int) $data['student_id'];
+            $validStudent = DB::table('students')
+                ->where('id', $targetStudentId)
+                ->where('school_id', $exam->school_id)
+                ->whereNull('deleted_at')
+                ->exists();
+            if (!$validStudent) {
+                abort(403, 'Selected student does not belong to this exam school.');
+            }
+        }
+
         $questions = DB::table('online_exam_questions')->where('online_exam_id', $id)->get();
         $score = 0;
         $total = 0;
@@ -76,7 +253,7 @@ class ExtendedSuiteController extends Controller
         }
         DB::table('online_exam_attempts')->insert([
             'online_exam_id' => $id,
-            'student_id' => $data['student_id'],
+            'student_id' => $targetStudentId,
             'score' => $score,
             'total_marks' => $total ?: $exam->maximum,
             'answers' => json_encode($data['answers']),
@@ -89,8 +266,10 @@ class ExtendedSuiteController extends Controller
     // ─── PHASE B: LAB DESK, ROOM BOOKINGS, ALUMNI REUNIONS, CANTEEN TOPUP ──────
     public function labDesk()
     {
-        $labs = DB::table('labs')->orderBy('name')->get();
+        $sid = \App\Support\SchoolContext::resolve();
+        $labs = DB::table('labs')->when($sid, fn ($q) => $q->where('school_id', $sid))->orderBy('name')->get();
         $logs = DB::table('lab_logs')->join('labs', 'labs.id', '=', 'lab_logs.lab_id')
+            ->when($sid, fn ($q) => $q->where('labs.school_id', $sid))
             ->select('lab_logs.*', 'labs.name as lab_name')->latest('lab_logs.id')->get();
         return view('suite.lab-desk', compact('labs', 'logs'));
     }
@@ -104,6 +283,8 @@ class ExtendedSuiteController extends Controller
             'person_name' => 'required|string|max:120',
             'log_date' => 'required|date',
         ]);
+        $lab = DB::table('labs')->find($data['lab_id']) ?? abort(404);
+        \App\Support\SchoolContext::enforce((int) $lab->school_id);
         DB::table('lab_logs')->insert($data + [
             'status' => $data['log_type'] === 'Apparatus Issue' ? 'Issued' : ($data['log_type'] === 'Incident' ? 'Open' : 'Completed'),
             'created_at' => now(),
@@ -114,14 +295,22 @@ class ExtendedSuiteController extends Controller
 
     public function labLogReturn(int $id)
     {
+        $log = DB::table('lab_logs')
+            ->join('labs', 'labs.id', '=', 'lab_logs.lab_id')
+            ->where('lab_logs.id', $id)
+            ->select('lab_logs.*', 'labs.school_id')
+            ->first() ?? abort(404);
+        \App\Support\SchoolContext::enforce((int) $log->school_id);
         DB::table('lab_logs')->where('id', $id)->update(['status' => 'Returned', 'updated_at' => now()]);
         return back()->with('status', 'Apparatus marked Returned / Resolved.');
     }
 
     public function roomBookings()
     {
-        $rooms = DB::table('rooms')->orderBy('name')->get();
+        $sid = \App\Support\SchoolContext::resolve();
+        $rooms = DB::table('rooms')->when($sid, fn ($q) => $q->where('school_id', $sid))->orderBy('name')->get();
         $bookings = DB::table('room_bookings')->join('rooms', 'rooms.id', '=', 'room_bookings.room_id')
+            ->when($sid, fn ($q) => $q->where('rooms.school_id', $sid))
             ->select('room_bookings.*', 'rooms.name as room_name')->latest('room_bookings.id')->get();
         return view('suite.room-bookings', compact('rooms', 'bookings'));
     }
@@ -136,26 +325,83 @@ class ExtendedSuiteController extends Controller
             'time_slot' => 'required|string|max:60',
             'booking_type' => 'required|in:Booking,Maintenance',
         ]);
+        $room = DB::table('rooms')->find($data['room_id']) ?? abort(404);
+        \App\Support\SchoolContext::enforce((int) $room->school_id);
         DB::table('room_bookings')->insert($data + ['status' => 'Pending', 'created_at' => now(), 'updated_at' => now()]);
         return back()->with('status', "{$data['booking_type']} request submitted.");
     }
 
     public function roomBookingApprove(int $id)
     {
-        $b = DB::table('room_bookings')->find($id) ?? abort(404);
-        DB::table('room_bookings')->where('id', $id)->update([
-            'status' => $b->booking_type === 'Maintenance' ? 'Resolved' : 'Approved',
-            'updated_at' => now(),
-        ]);
+        $b = DB::table('room_bookings')
+            ->join('rooms', 'rooms.id', '=', 'room_bookings.room_id')
+            ->where('room_bookings.id', $id)
+            ->select('room_bookings.*', 'rooms.school_id')
+            ->first() ?? abort(404);
+        \App\Support\SchoolContext::enforce((int) $b->school_id);
+
+        $outcome = DB::transaction(function () use ($id, $b) {
+            $locked = DB::table('room_bookings')->where('id', $id)->lockForUpdate()->first() ?? abort(404);
+            if ($locked->status !== 'Pending') {
+                return 'not_pending';
+            }
+
+            $room = DB::table('rooms')->where('id', $locked->room_id)->lockForUpdate()->first() ?? abort(404);
+
+            if ($locked->booking_type === 'Booking') {
+                if ($room->status === 'Maintenance') {
+                    return 'maintenance';
+                }
+
+                $conflict = DB::table('room_bookings')
+                    ->where('room_id', $locked->room_id)
+                    ->whereDate('booking_date', $locked->booking_date)
+                    ->where('time_slot', $locked->time_slot)
+                    ->where('status', 'Approved')
+                    ->where('id', '!=', $id)
+                    ->exists();
+
+                if ($conflict) {
+                    return 'conflict';
+                }
+            }
+
+            $newStatus = $locked->booking_type === 'Maintenance' ? 'Resolved' : 'Approved';
+            DB::table('room_bookings')->where('id', $id)->update([
+                'status' => $newStatus,
+                'updated_at' => now(),
+            ]);
+
+            \App\Support\ActivityLog::record(
+                "Room booking #{$id} marked {$newStatus}",
+                (int) $b->school_id
+            );
+
+            return 'ok';
+        });
+
+        if ($outcome === 'not_pending') {
+            return back()->withErrors(['room' => 'Room request has already been processed.']);
+        }
+        if ($outcome === 'maintenance') {
+            return back()->withErrors(['room' => 'Room is currently under maintenance.']);
+        }
+        if ($outcome === 'conflict') {
+            return back()->withErrors(['room' => 'Room is already approved for this date and time slot.']);
+        }
+
         return back()->with('status', 'Room request updated.');
     }
 
     public function reunions()
     {
-        $schools = DB::table('schools')->orderBy('name')->get();
+        $sid = \App\Support\SchoolContext::resolve();
+        $schools = DB::table('schools')->when($sid, fn ($q) => $q->where('id', $sid))->orderBy('name')->get();
         $events = DB::table('reunion_events')->join('schools', 'schools.id', '=', 'reunion_events.school_id')
+            ->when($sid, fn ($q) => $q->where('reunion_events.school_id', $sid))
             ->select('reunion_events.*', 'schools.name as school_name')->latest('reunion_events.id')->get();
         $rsvps = DB::table('reunion_rsvps')->join('reunion_events', 'reunion_events.id', '=', 'reunion_rsvps.reunion_event_id')
+            ->when($sid, fn ($q) => $q->where('reunion_events.school_id', $sid))
             ->select('reunion_rsvps.*', 'reunion_events.title as event_title')->latest('reunion_rsvps.id')->get();
         return view('suite.reunions', compact('schools', 'events', 'rsvps'));
     }
@@ -169,6 +415,7 @@ class ExtendedSuiteController extends Controller
             'venue' => 'required|string|max:255',
             'capacity' => 'required|integer|min:1',
         ]);
+        \App\Support\SchoolContext::enforce((int) $data['school_id']);
         $slug = strtolower(preg_replace('/[^a-zA-Z0-9]+/', '-', $data['title'])).'-'.random_int(100, 999);
         DB::table('reunion_events')->insert($data + ['slug' => $slug, 'created_at' => now(), 'updated_at' => now()]);
         return back()->with('status', "Reunion event '{$data['title']}' created.");
@@ -189,22 +436,96 @@ class ExtendedSuiteController extends Controller
             'email' => 'required|email|max:255',
             'graduation_year' => 'required|string|max:10',
         ]);
-        $confirmedCount = DB::table('reunion_rsvps')->where('reunion_event_id', $event->id)->where('status', 'Confirmed')->count();
-        $status = $confirmedCount >= $event->capacity ? 'Waitlist' : 'Confirmed';
-        $pass = 'PASS-'.strtoupper(substr(md5($data['email'].microtime()), 0, 6));
-        DB::table('reunion_rsvps')->insert($data + [
-            'reunion_event_id' => $event->id,
-            'status' => $status,
-            'pass_code' => $pass,
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
-        return back()->with('status', "RSVP {$status}! Your Check-in Pass Code: {$pass}");
+
+        $emailNormalized = strtolower(trim($data['email']));
+
+        $result = DB::transaction(function () use ($event, $data, $emailNormalized) {
+            $lockedEvent = DB::table('reunion_events')->where('id', $event->id)->lockForUpdate()->first() ?? abort(404);
+
+            $existing = DB::table('reunion_rsvps')
+                ->where('reunion_event_id', $lockedEvent->id)
+                ->whereRaw('LOWER(TRIM(email)) = ?', [$emailNormalized])
+                ->first();
+
+            if ($existing) {
+                return [
+                    'duplicate' => true,
+                    'status' => $existing->status,
+                    'pass' => $existing->pass_code,
+                ];
+            }
+
+            $occupiedCount = DB::table('reunion_rsvps')
+                ->where('reunion_event_id', $lockedEvent->id)
+                ->whereIn('status', ['Confirmed', 'Checked In'])
+                ->count();
+
+            $status = $occupiedCount >= (int) $lockedEvent->capacity ? 'Waitlist' : 'Confirmed';
+            $pass = 'PASS-'.strtoupper(substr(md5($emailNormalized.microtime()), 0, 6));
+
+            DB::table('reunion_rsvps')->insert([
+                'reunion_event_id' => $lockedEvent->id,
+                'name' => $data['name'],
+                'email' => $emailNormalized,
+                'graduation_year' => $data['graduation_year'],
+                'status' => $status,
+                'pass_code' => $pass,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+            return [
+                'duplicate' => false,
+                'status' => $status,
+                'pass' => $pass,
+            ];
+        });
+
+        if ($result['duplicate']) {
+            return back()->with('status', "RSVP already recorded ({$result['status']})! Your Check-in Pass Code: {$result['pass']}");
+        }
+
+        return back()->with('status', "RSVP {$result['status']}! Your Check-in Pass Code: {$result['pass']}");
     }
 
     public function rsvpCheckin(int $id)
     {
-        DB::table('reunion_rsvps')->where('id', $id)->update(['status' => 'Checked In', 'updated_at' => now()]);
+        $rsvp = DB::table('reunion_rsvps')
+            ->join('reunion_events', 'reunion_events.id', '=', 'reunion_rsvps.reunion_event_id')
+            ->where('reunion_rsvps.id', $id)
+            ->select('reunion_rsvps.*', 'reunion_events.school_id')
+            ->first() ?? abort(404);
+        \App\Support\SchoolContext::enforce((int) $rsvp->school_id);
+
+        $outcome = DB::transaction(function () use ($id, $rsvp) {
+            $locked = DB::table('reunion_rsvps')->where('id', $id)->lockForUpdate()->first() ?? abort(404);
+            if ($locked->status === 'Checked In') {
+                return 'already_checked_in';
+            }
+            if ($locked->status !== 'Confirmed') {
+                return 'not_confirmed';
+            }
+
+            DB::table('reunion_rsvps')->where('id', $id)->update([
+                'status' => 'Checked In',
+                'updated_at' => now(),
+            ]);
+
+            \App\Support\ActivityLog::record(
+                "Checked in alumnus '{$locked->name}' (RSVP #{$id})",
+                (int) $rsvp->school_id
+            );
+
+            return 'ok';
+        });
+
+        if ($outcome === 'already_checked_in') {
+            return back()->with('status', 'Alumnus is already checked in.');
+        }
+        if ($outcome === 'not_confirmed') {
+            return back()->withErrors(['reunion' => 'Only Confirmed RSVPs can check in. Waitlisted RSVPs cannot be checked in.']);
+        }
+
         return back()->with('status', 'Alumnus checked in.');
     }
 
@@ -214,6 +535,8 @@ class ExtendedSuiteController extends Controller
             'wallet_id' => 'required|exists:canteen_wallets,id',
             'amount' => 'required|numeric|min:1',
         ]);
+        $wallet = DB::table('canteen_wallets')->find($data['wallet_id']) ?? abort(404);
+        \App\Support\SchoolContext::enforce((int) $wallet->school_id);
         DB::table('canteen_wallets')->where('id', $data['wallet_id'])->increment('balance', $data['amount']);
         return back()->with('status', "Wallet topped up by ₹{$data['amount']}.");
     }
@@ -227,6 +550,7 @@ class ExtendedSuiteController extends Controller
             'stock' => 'required|integer|min:0',
             'supplier' => 'nullable|string|max:120',
         ]);
+        \App\Support\SchoolContext::enforce((int) $data['school_id']);
         DB::table('canteen_items')->insert($data + ['created_at' => now(), 'updated_at' => now()]);
         return back()->with('status', "Menu item '{$data['name']}' added.");
     }
@@ -234,11 +558,21 @@ class ExtendedSuiteController extends Controller
     // ─── PHASE C: LIBRARY, TRANSPORT, HOSTEL, PROMOTION, QR/BIOMETRIC, WEBSITE ─
     public function libraryIssues()
     {
-        $books = DB::table('library')->orderBy('name')->get();
-        $students = DB::table('students')->whereNull('deleted_at')->orderBy('name')->get();
+        $user = Auth::user();
+        $sid = \App\Support\SchoolContext::resolve($user);
+        $linkedIds = $user?->linkedStudentIds();
+
+        $books = DB::table('library')->when($sid, fn ($q) => $q->where('school_id', $sid))->orderBy('name')->get();
+        $students = DB::table('students')
+            ->when($sid, fn ($q) => $q->where('school_id', $sid))
+            ->when($linkedIds !== null, fn ($q) => empty($linkedIds) ? $q->whereRaw('1 = 0') : $q->whereIn('id', $linkedIds))
+            ->whereNull('deleted_at')
+            ->orderBy('name')->get();
         $issues = DB::table('library_issues')
             ->join('library', 'library.id', '=', 'library_issues.library_id')
             ->join('students', 'students.id', '=', 'library_issues.student_id')
+            ->when($sid, fn ($q) => $q->where('library.school_id', $sid)->where('students.school_id', $sid))
+            ->when($linkedIds !== null, fn ($q) => empty($linkedIds) ? $q->whereRaw('1 = 0') : $q->whereIn('library_issues.student_id', $linkedIds))
             ->select('library_issues.*', 'library.name as book_title', 'students.name as student_name')
             ->latest('library_issues.id')->get();
         return view('suite.library-issues', compact('books', 'students', 'issues'));
@@ -252,27 +586,111 @@ class ExtendedSuiteController extends Controller
             'isbn' => 'nullable|string|max:60',
             'due_at' => 'required|date',
         ]);
-        DB::table('library_issues')->insert($data + [
-            'issued_at' => now()->toDateString(),
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
+        $book = DB::table('library')->find($data['library_id']) ?? abort(404);
+        $student = DB::table('students')->whereNull('deleted_at')->find($data['student_id']) ?? abort(404);
+        \App\Support\SchoolContext::enforce((int) $book->school_id);
+        \App\Support\SchoolContext::enforce((int) $student->school_id);
+        if ((int) $book->school_id !== (int) $student->school_id) {
+            abort(403, 'Book and student must belong to the same school.');
+        }
+
+        $outcome = DB::transaction(function () use ($data, $book, $student) {
+            $lockedBook = DB::table('library')->where('id', $book->id)->lockForUpdate()->first() ?? abort(404);
+            $activeIssues = DB::table('library_issues')
+                ->where('library_id', $lockedBook->id)
+                ->whereNull('returned_at')
+                ->count();
+
+            if ($activeIssues >= (int) $lockedBook->copies) {
+                return 'no_copies';
+            }
+
+            $alreadyIssued = DB::table('library_issues')
+                ->where('library_id', $lockedBook->id)
+                ->where('student_id', $student->id)
+                ->whereNull('returned_at')
+                ->exists();
+
+            if ($alreadyIssued) {
+                return 'duplicate_student';
+            }
+
+            DB::table('library_issues')->insert($data + [
+                'issued_at' => now()->toDateString(),
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+            \App\Support\ActivityLog::record(
+                "Issued book '{$lockedBook->name}' to student #{$student->id}",
+                (int) $lockedBook->school_id
+            );
+
+            return 'ok';
+        });
+
+        if ($outcome === 'no_copies') {
+            return back()->withErrors(['library' => 'No copies of this book are currently available.']);
+        }
+        if ($outcome === 'duplicate_student') {
+            return back()->withErrors(['library' => 'This student already has an unreturned copy of this book.']);
+        }
+
         return back()->with('status', 'Book issued to student.');
     }
 
     public function libraryReturn(int $id)
     {
-        DB::table('library_issues')->where('id', $id)->update(['returned_at' => now(), 'updated_at' => now()]);
+        $issue = DB::table('library_issues')
+            ->join('library', 'library.id', '=', 'library_issues.library_id')
+            ->where('library_issues.id', $id)
+            ->select('library_issues.*', 'library.school_id')
+            ->first() ?? abort(404);
+        \App\Support\SchoolContext::enforce((int) $issue->school_id);
+
+        $returned = DB::transaction(function () use ($id, $issue) {
+            $locked = DB::table('library_issues')->where('id', $id)->lockForUpdate()->first() ?? abort(404);
+            if ($locked->returned_at !== null) {
+                return false;
+            }
+
+            DB::table('library_issues')
+                ->where('id', $id)
+                ->whereNull('returned_at')
+                ->update(['returned_at' => now(), 'updated_at' => now()]);
+
+            \App\Support\ActivityLog::record(
+                "Returned library issue #{$id}",
+                (int) $issue->school_id
+            );
+
+            return true;
+        });
+
+        if (!$returned) {
+            return back()->withErrors(['library' => 'Book issue has already been returned.']);
+        }
+
         return back()->with('status', 'Book returned.');
     }
 
     public function transportBoarding()
     {
-        $routes = DB::table('transport')->orderBy('name')->get();
-        $students = DB::table('students')->whereNull('deleted_at')->orderBy('name')->get();
+        $user = Auth::user();
+        $sid = \App\Support\SchoolContext::resolve($user);
+        $linkedIds = $user?->linkedStudentIds();
+
+        $routes = DB::table('transport')->when($sid, fn ($q) => $q->where('school_id', $sid))->orderBy('name')->get();
+        $students = DB::table('students')
+            ->when($sid, fn ($q) => $q->where('school_id', $sid))
+            ->when($linkedIds !== null, fn ($q) => empty($linkedIds) ? $q->whereRaw('1 = 0') : $q->whereIn('id', $linkedIds))
+            ->whereNull('deleted_at')
+            ->orderBy('name')->get();
         $boardings = DB::table('transport_boardings')
             ->join('transport', 'transport.id', '=', 'transport_boardings.transport_id')
             ->join('students', 'students.id', '=', 'transport_boardings.student_id')
+            ->when($sid, fn ($q) => $q->where('transport.school_id', $sid)->where('students.school_id', $sid))
+            ->when($linkedIds !== null, fn ($q) => empty($linkedIds) ? $q->whereRaw('1 = 0') : $q->whereIn('transport_boardings.student_id', $linkedIds))
             ->select('transport_boardings.*', 'transport.name as route_name', 'students.name as student_name')
             ->latest('transport_boardings.id')->get();
         return view('suite.transport-boarding', compact('routes', 'students', 'boardings'));
@@ -285,6 +703,13 @@ class ExtendedSuiteController extends Controller
             'student_id' => 'required|exists:students,id',
             'direction' => 'required|in:Pickup,Drop',
         ]);
+        $route = DB::table('transport')->find($data['transport_id']) ?? abort(404);
+        $student = DB::table('students')->whereNull('deleted_at')->find($data['student_id']) ?? abort(404);
+        \App\Support\SchoolContext::enforce((int) $route->school_id);
+        \App\Support\SchoolContext::enforce((int) $student->school_id);
+        if ((int) $route->school_id !== (int) $student->school_id) {
+            abort(403, 'Route and student must belong to the same school.');
+        }
         DB::table('transport_boardings')->insert($data + [
             'boarding_date' => now()->toDateString(),
             'status' => 'Boarded',
@@ -296,11 +721,13 @@ class ExtendedSuiteController extends Controller
 
     public function hostelAllocations()
     {
-        $hostels = DB::table('hostels')->orderBy('name')->get();
-        $students = DB::table('students')->whereNull('deleted_at')->orderBy('name')->get();
+        $sid = \App\Support\SchoolContext::resolve();
+        $hostels = DB::table('hostels')->when($sid, fn ($q) => $q->where('school_id', $sid))->orderBy('name')->get();
+        $students = DB::table('students')->when($sid, fn ($q) => $q->where('school_id', $sid))->whereNull('deleted_at')->orderBy('name')->get();
         $allocations = DB::table('hostel_allocations')
             ->join('hostels', 'hostels.id', '=', 'hostel_allocations.hostel_id')
             ->join('students', 'students.id', '=', 'hostel_allocations.student_id')
+            ->when($sid, fn ($q) => $q->where('hostels.school_id', $sid)->where('students.school_id', $sid))
             ->select('hostel_allocations.*', 'hostels.name as hostel_name', 'students.name as student_name')
             ->latest('hostel_allocations.id')->get();
         return view('suite.hostel-allocations', compact('hostels', 'students', 'allocations'));
@@ -313,23 +740,80 @@ class ExtendedSuiteController extends Controller
             'student_id' => 'required|exists:students,id',
             'bed_number' => 'required|string|max:30',
         ]);
-        DB::table('hostel_allocations')->insert($data + [
-            'allocated_at' => now()->toDateString(),
-            'status' => 'Active',
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
-        DB::table('hostels')->where('id', $data['hostel_id'])->increment('occupied');
+        $hostel = DB::table('hostels')->find($data['hostel_id']) ?? abort(404);
+        $student = DB::table('students')->whereNull('deleted_at')->find($data['student_id']) ?? abort(404);
+        \App\Support\SchoolContext::enforce((int) $hostel->school_id);
+        \App\Support\SchoolContext::enforce((int) $student->school_id);
+        if ((int) $hostel->school_id !== (int) $student->school_id) {
+            abort(403, 'Hostel and student must belong to the same school.');
+        }
+
+        $outcome = DB::transaction(function () use ($data, $hostel, $student) {
+            $lockedHostel = DB::table('hostels')->where('id', $hostel->id)->lockForUpdate()->first() ?? abort(404);
+
+            $bedTaken = DB::table('hostel_allocations')
+                ->where('hostel_id', $lockedHostel->id)
+                ->where('bed_number', $data['bed_number'])
+                ->where('status', 'Active')
+                ->exists();
+            if ($bedTaken) {
+                return 'bed_taken';
+            }
+
+            $studentAllocated = DB::table('hostel_allocations')
+                ->where('student_id', $student->id)
+                ->where('status', 'Active')
+                ->exists();
+            if ($studentAllocated) {
+                return 'student_allocated';
+            }
+
+            $incremented = DB::table('hostels')
+                ->where('id', $lockedHostel->id)
+                ->whereColumn('occupied', '<', 'capacity')
+                ->increment('occupied');
+
+            if ($incremented === 0) {
+                return 'full';
+            }
+
+            DB::table('hostel_allocations')->insert($data + [
+                'allocated_at' => now()->toDateString(),
+                'status' => 'Active',
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+            \App\Support\ActivityLog::record(
+                "Allocated bed '{$data['bed_number']}' in '{$lockedHostel->name}' to student #{$student->id}",
+                (int) $lockedHostel->school_id
+            );
+
+            return 'ok';
+        });
+
+        if ($outcome === 'bed_taken') {
+            return back()->withErrors(['hostel' => "Bed '{$data['bed_number']}' is already occupied."]);
+        }
+        if ($outcome === 'student_allocated') {
+            return back()->withErrors(['hostel' => 'Student already has an active hostel bed allocation.']);
+        }
+        if ($outcome === 'full') {
+            return back()->withErrors(['hostel' => 'Hostel is at full capacity.']);
+        }
+
         return back()->with('status', 'Hostel bed allocated.');
     }
 
     public function promotions()
     {
-        $schools = DB::table('schools')->orderBy('name')->get();
-        $classes = DB::table('classes')->orderBy('name')->get();
+        $sid = \App\Support\SchoolContext::resolve();
+        $schools = DB::table('schools')->when($sid, fn ($q) => $q->where('id', $sid))->orderBy('name')->get();
+        $classes = DB::table('classes')->when($sid, fn ($q) => $q->where('school_id', $sid))->orderBy('name')->get();
         $history = DB::table('student_promotions')
             ->join('classes as fc', 'fc.id', '=', 'student_promotions.from_class_id')
             ->join('classes as tc', 'tc.id', '=', 'student_promotions.to_class_id')
+            ->when($sid, fn ($q) => $q->where('student_promotions.school_id', $sid))
             ->select('student_promotions.*', 'fc.name as from_class', 'tc.name as to_class')
             ->latest('student_promotions.id')->get();
         return view('suite.promotions', compact('schools', 'classes', 'history'));
@@ -342,51 +826,154 @@ class ExtendedSuiteController extends Controller
             'from_class_id' => 'required|exists:classes,id',
             'to_class_id' => 'required|exists:classes,id|different:from_class_id',
         ]);
+        \App\Support\SchoolContext::enforce((int) $data['school_id']);
+        $fromClass = DB::table('classes')->find($data['from_class_id']) ?? abort(404);
+        $toClass = DB::table('classes')->find($data['to_class_id']) ?? abort(404);
+        if ((int) $fromClass->school_id !== (int) $data['school_id'] || (int) $toClass->school_id !== (int) $data['school_id']) {
+            abort(403, 'Source and target classes must belong to the selected school.');
+        }
         $studentIds = DB::table('students')->where('school_id', $data['school_id'])
             ->where('class_id', $data['from_class_id'])->whereNull('deleted_at')->pluck('id')->all();
         if (empty($studentIds)) {
             return back()->withErrors(['promotion' => 'No active students found in the source class.']);
         }
-        DB::table('students')->whereIn('id', $studentIds)->update(['class_id' => $data['to_class_id'], 'updated_at' => now()]);
-        DB::table('student_promotions')->insert($data + [
-            'student_ids' => json_encode($studentIds),
-            'promoted_by' => Auth::user()->name,
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
+        DB::transaction(function () use ($data, $studentIds) {
+            DB::table('students')
+                ->where('school_id', $data['school_id'])
+                ->whereIn('id', $studentIds)
+                ->update(['class_id' => $data['to_class_id'], 'updated_at' => now()]);
+
+            $promoId = DB::table('student_promotions')->insertGetId($data + [
+                'student_ids' => json_encode($studentIds),
+                'promoted_by' => Auth::user()->name,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+            \App\Support\ActivityLog::record(
+                "Promoted " . count($studentIds) . " student(s) (Promotion #{$promoId})",
+                (int) $data['school_id']
+            );
+        });
+
         return back()->with('status', 'Promoted '.count($studentIds).' students to target class.');
     }
 
     public function promoteUndo(int $id)
     {
         $p = DB::table('student_promotions')->find($id) ?? abort(404);
-        if (!$p->undone_at) {
-            $ids = json_decode($p->student_ids, true) ?: [];
-            if (!empty($ids)) {
-                DB::table('students')->whereIn('id', $ids)->update(['class_id' => $p->from_class_id, 'updated_at' => now()]);
-            }
-            DB::table('student_promotions')->where('id', $id)->update(['undone_at' => now()]);
+        \App\Support\SchoolContext::enforce((int) $p->school_id);
+
+        if ($p->undone_at) {
+            return back()->with('status', 'Student promotion already undone.');
         }
+
+        $ids = array_values(array_unique(array_map('intval', json_decode($p->student_ids, true) ?: [])));
+
+        $outcome = DB::transaction(function () use ($id, $p, $ids) {
+            $locked = DB::table('student_promotions')->where('id', $id)->lockForUpdate()->first() ?? abort(404);
+            if ($locked->undone_at) {
+                return 'already_undone';
+            }
+
+            $newerActive = DB::table('student_promotions')
+                ->where('school_id', $locked->school_id)
+                ->where('id', '>', $locked->id)
+                ->whereNull('undone_at')
+                ->get();
+
+            foreach ($newerActive as $newer) {
+                $newerIds = array_map('intval', json_decode($newer->student_ids, true) ?: []);
+                if (!empty(array_intersect($ids, $newerIds))) {
+                    return 'stale_transition';
+                }
+            }
+
+            if (!empty($ids)) {
+                $eligibleCount = DB::table('students')
+                    ->where('school_id', $locked->school_id)
+                    ->whereIn('id', $ids)
+                    ->where('class_id', $locked->to_class_id)
+                    ->whereNull('deleted_at')
+                    ->count();
+
+                if ($eligibleCount === 0) {
+                    return 'stale_transition';
+                }
+
+                DB::table('students')
+                    ->where('school_id', $locked->school_id)
+                    ->whereIn('id', $ids)
+                    ->where('class_id', $locked->to_class_id)
+                    ->update(['class_id' => $locked->from_class_id, 'updated_at' => now()]);
+            }
+
+            DB::table('student_promotions')->where('id', $id)->update(['undone_at' => now(), 'updated_at' => now()]);
+
+            \App\Support\ActivityLog::record(
+                "Undid student promotion #{$id}",
+                (int) $locked->school_id
+            );
+
+            return 'undone';
+        });
+
+        if ($outcome === 'stale_transition') {
+            return back()->withErrors(['promotion' => 'Cannot undo an older promotion while a newer promotion is active. Undo the latest promotion first.']);
+        }
+
         return back()->with('status', 'Student promotion undone.');
     }
 
     public function feeRevert(Request $request, int $id)
     {
+        $fee = DB::table('fees')->find($id) ?? abort(404);
+        \App\Support\SchoolContext::enforce((int) $fee->school_id);
         $data = $request->validate(['reason' => 'required|string|max:255']);
-        DB::table('fees')->where('id', $id)->update([
-            'status' => 'Pending',
-            'revert_reason' => $data['reason'],
-            'updated_at' => now(),
-        ]);
+
+        if ($fee->status !== 'Paid') {
+            return back()->withErrors(['fee' => 'Only Paid fees can be reversed.']);
+        }
+
+        $reverted = DB::transaction(function () use ($id, $fee, $data) {
+            $count = DB::table('fees')
+                ->where('id', $id)
+                ->where('school_id', $fee->school_id)
+                ->where('status', 'Paid')
+                ->update([
+                    'status' => 'Pending',
+                    'paid_amount' => null,
+                    'paid_at' => null,
+                    'revert_reason' => $data['reason'],
+                    'reverted_at' => now(),
+                    'updated_at' => now(),
+                ]);
+
+            if ($count > 0) {
+                \App\Support\ActivityLog::record(
+                    "Reverted fee #{$id} ({$fee->name}, ₹" . number_format((float) $fee->amount, 2) . ") to Pending — Reason: {$data['reason']}",
+                    (int) $fee->school_id
+                );
+            }
+
+            return $count;
+        });
+
+        if ($reverted === 0) {
+            return back()->withErrors(['fee' => 'Only Paid fees can be reversed.']);
+        }
+
         return back()->with('status', "Fee #{$id} reverted to Pending (Reason: {$data['reason']}).");
     }
 
     public function smartAttendance()
     {
-        $students = DB::table('students')->whereNull('deleted_at')->orderBy('name')->get();
-        $devices = DB::table('biometric_devices')->orderBy('name')->get();
+        $sid = \App\Support\SchoolContext::resolve();
+        $students = DB::table('students')->when($sid, fn ($q) => $q->where('school_id', $sid))->whereNull('deleted_at')->orderBy('name')->get();
+        $devices = DB::table('biometric_devices')->when($sid, fn ($q) => $q->where('school_id', $sid))->orderBy('name')->get();
         $logs = DB::table('biometric_logs')
             ->leftJoin('students', 'students.id', '=', 'biometric_logs.student_id')
+            ->when($sid, fn ($q) => $q->where('biometric_logs.school_id', $sid))
             ->select('biometric_logs.*', 'students.name as student_name')
             ->latest('biometric_logs.id')->limit(30)->get();
         return view('suite.smart-attendance', compact('students', 'devices', 'logs'));
@@ -398,23 +985,50 @@ class ExtendedSuiteController extends Controller
             'admission' => 'required|string',
             'punch_mode' => 'required|in:QR,Fingerprint,Face',
         ]);
-        $student = DB::table('students')->where('admission', $data['admission'])->whereNull('deleted_at')->first();
+
+        $sid = \App\Support\SchoolContext::resolve();
+        $student = DB::table('students')
+            ->when($sid, fn ($q) => $q->where('school_id', $sid))
+            ->where('admission', $data['admission'])
+            ->whereNull('deleted_at')
+            ->first();
+
+        if (!$student && $sid !== null) {
+            $existsElsewhere = DB::table('students')
+                ->where('admission', $data['admission'])
+                ->whereNull('deleted_at')
+                ->exists();
+            if ($existsElsewhere) {
+                abort(403, 'You are not authorized to record attendance for another school.');
+            }
+        }
+
         if (!$student) {
             return back()->withErrors(['qr' => "Student admission '{$data['admission']}' not found."]);
         }
-        DB::table('biometric_logs')->insert([
-            'school_id' => $student->school_id,
-            'student_id' => $student->id,
-            'device_serial' => $data['punch_mode'].'-GATE-01',
-            'punch_mode' => $data['punch_mode'],
-            'punched_at' => now(),
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
-        DB::table('attendance')->updateOrInsert(
-            ['student_id' => $student->id, 'day' => today('Asia/Kolkata')->toDateString()],
-            ['school_id' => $student->school_id, 'status' => 'Present', 'created_at' => now(), 'updated_at' => now()]
-        );
+
+        \App\Support\SchoolContext::enforce((int) $student->school_id);
+
+        DB::transaction(function () use ($student, $data) {
+            DB::table('biometric_logs')->insert([
+                'school_id' => $student->school_id,
+                'student_id' => $student->id,
+                'device_serial' => $data['punch_mode'].'-GATE-01',
+                'punch_mode' => $data['punch_mode'],
+                'punched_at' => now(),
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+            DB::table('attendance')->updateOrInsert(
+                ['student_id' => $student->id, 'day' => today('Asia/Kolkata')->toDateString()],
+                ['school_id' => $student->school_id, 'status' => 'Present', 'created_at' => now(), 'updated_at' => now()]
+            );
+            \App\Support\ActivityLog::record(
+                "{$student->name} checked in via {$data['punch_mode']}",
+                (int) $student->school_id
+            );
+        });
+
         return back()->with('status', "{$student->name} marked Present via {$data['punch_mode']}.");
     }
 
@@ -429,55 +1043,79 @@ class ExtendedSuiteController extends Controller
     // ─── PHASE D: IMPORT DRY-RUN & 360 REPORT SAVED VIEWS ──────────────────────
     public function importDryRun(Request $request)
     {
+        $user = Auth::user();
+        $sid = \App\Support\SchoolContext::resolve($user);
+
         $data = $request->validate([
             'school_id' => 'required|exists:schools,id',
             'module' => 'required|in:students,staff,classes',
             'csv_data' => 'required|string',
         ]);
-        $lines = array_values(array_filter(array_map('trim', explode("\n", $data['csv_data']))));
-        $preview = [];
-        foreach ($lines as $idx => $line) {
-            $cols = str_getcsv($line);
-            if ($idx === 0 && str_contains(strtolower($cols[0] ?? ''), 'name')) continue;
-            $preview[] = ['cols' => $cols, 'valid' => !empty($cols[0])];
+
+        if ($sid !== null && (int) $data['school_id'] !== $sid) {
+            abort(403, 'You are not authorized to preview imports for this school.');
         }
-        $schools = DB::table('schools')->orderBy('name')->get();
-        $batches = DB::table('import_batches')->join('schools', 'schools.id', '=', 'import_batches.school_id')
-            ->select('import_batches.*', 'schools.name as school_name')->latest('import_batches.id')->limit(20)->get();
-        return view('suite.import-hub', [
-            'schools' => $schools,
-            'batches' => $batches,
-            'dryRun' => $preview,
+
+        if (!\App\Support\ImportUndoAuth::canAccessModule($user, $data['module'], (int) $data['school_id'])) {
+            abort(403, 'You do not have permission to preview imports for this module.');
+        }
+
+        $parsed = \App\Support\CsvImportValidator::parseAndValidate(
+            $data['csv_data'],
+            $data['module'],
+            (int) $data['school_id']
+        );
+
+        $hubData = \App\Support\ImportUndoAuth::importHubData($user);
+
+        return view('suite.import-hub', array_merge($hubData, [
+            'dryRun' => $parsed['rows'],
+            'dryRunHeaderError' => $parsed['headerError'],
             'draft' => $data,
-        ]);
+        ]));
     }
 
     public function saveReportView(Request $request)
     {
+        $user = Auth::user();
+        $sid = \App\Support\SchoolContext::resolve($user);
+
         $data = $request->validate([
             'name' => 'required|string|max:120',
-            'report_tab' => 'required|string|max:40',
+            'report_tab' => 'required|in:fees,attendance,transport,staff,marksheet',
             'filters_query' => 'nullable|string|max:255',
         ]);
-        DB::table('saved_report_views')->insert($data + [
-            'created_by' => Auth::user()->name,
+
+        $requiredPerm = \App\Support\ReportViewHelper::TAB_PERMISSIONS[$data['report_tab']][1] ?? null;
+        if (!$requiredPerm || !$user || !$user->hasPermission($requiredPerm)) {
+            abort(403, 'You do not have permission to save a view for this report tab.');
+        }
+
+        $parsed = \App\Support\ReportViewHelper::parseFiltersQuery($data['filters_query'] ?? '');
+        $direct = \App\Support\ReportViewHelper::sanitizeFilters($request->only(['q', 'status', 'from', 'to']));
+        $cleanFilters = array_merge($parsed, $direct);
+
+        $viewId = DB::table('saved_report_views')->insertGetId([
+            'school_id' => $sid,
+            'user_id' => $user->id,
+            'name' => $data['name'],
+            'report_tab' => $data['report_tab'],
+            'filters_query' => http_build_query($cleanFilters),
+            'created_by' => $user->name,
             'created_at' => now(),
             'updated_at' => now(),
         ]);
-        return back()->with('status', "Saved 360° report view '{$data['name']}'.");
+
+        \App\Support\ActivityLog::record("Saved 360° report view '{$data['name']}'", $sid);
+
+        return redirect()->route('suite.reports-360', ['view' => $viewId])
+            ->with('status', "Saved 360° report view '{$data['name']}'.");
     }
 
     // ─── FINANCE & FEES WORKSPACE ─────────────────────────────────────────────
     private function activeSchoolId(): ?int
     {
-        if ($imp = session('impersonating_school_id')) {
-            return (int) $imp;
-        }
-        $user = Auth::user();
-        if ($user && !$user->isSuperAdmin() && !$user->hasPermission('platform.schools') && $user->school_id) {
-            return (int) $user->school_id;
-        }
-        return DB::table('schools')->orderBy('id')->value('id');
+        return \App\Support\SchoolContext::resolve(null, true);
     }
 
     public function feesWorkspace(Request $request)
@@ -491,50 +1129,51 @@ class ExtendedSuiteController extends Controller
         }
         $classFilter = $request->integer('class_id');
         $q = trim((string) $request->query('q', ''));
-        $studentScopeId = Auth::user()?->linkedStudentId();
+        $linkedIds = Auth::user()?->linkedStudentIds();
+        $scopeFees = fn ($qr) => $linkedIds === null
+            ? $qr
+            : (empty($linkedIds) ? $qr->whereRaw('1 = 0') : $qr->whereIn('fees.student_id', $linkedIds));
 
-        $baseFees = DB::table('fees')
-            ->when($sid, fn ($qr) => $qr->where('fees.school_id', $sid))
-            ->when($studentScopeId !== null, fn ($qr) => $qr->where('fees.student_id', $studentScopeId));
+        $netPaySql = \App\Support\FeeDiscountHelper::netPayableSql('fees');
+        $collectedSql = \App\Support\FeeDiscountHelper::collectedSql('fees');
+
+        $baseFees = $scopeFees(DB::table('fees')->when($sid, fn ($qr) => $qr->where('fees.school_id', $sid)));
         $totalAssigned = (float) (clone $baseFees)->sum('amount');
-        $totalCollected = (float) (clone $baseFees)->where('status', 'Paid')->sum('amount');
-        $totalDue = (float) (clone $baseFees)->where('status', 'Pending')->sum('amount');
+        $totalCollected = (float) (clone $baseFees)->where('status', 'Paid')->selectRaw("COALESCE(SUM({$collectedSql}), 0) as total")->value('total');
+        $totalDue = (float) (clone $baseFees)->where('status', 'Pending')->selectRaw("COALESCE(SUM({$netPaySql}), 0) as total")->value('total');
         $today = now('Asia/Kolkata')->toDateString();
-        $collectedToday = (float) (clone $baseFees)->where('status', 'Paid')->whereDate('day', $today)->sum('amount');
+        $collectedToday = (float) (clone $baseFees)->where('status', 'Paid')->whereNotNull('paid_at')->whereDate('paid_at', $today)->selectRaw("COALESCE(SUM({$collectedSql}), 0) as total")->value('total');
         $collectionPct = $totalAssigned > 0 ? round(($totalCollected / $totalAssigned) * 100, 1) : 0;
 
         $trendSeries = [];
         for ($i = 14; $i >= 0; $i--) {
             $d = now('Asia/Kolkata')->subDays($i);
-            $amt = (float) (clone $baseFees)->where('status', 'Paid')->whereDate('day', $d->toDateString())->sum('amount');
+            $amt = (float) (clone $baseFees)->where('status', 'Paid')->whereNotNull('paid_at')->whereDate('paid_at', $d->toDateString())->selectRaw("COALESCE(SUM({$collectedSql}), 0) as total")->value('total');
             $trendSeries[] = ['label' => $d->format('d M'), 'value' => $amt];
         }
 
-        $topDefaulters = DB::table('fees')
+        $topDefaulters = $scopeFees(DB::table('fees')
             ->join('students', 'students.id', '=', 'fees.student_id')
             ->leftJoin('classes', 'classes.id', '=', 'students.class_id')
-            ->when($sid, fn ($qr) => $qr->where('fees.school_id', $sid))
-            ->when($studentScopeId !== null, fn ($qr) => $qr->where('fees.student_id', $studentScopeId))
+            ->when($sid, fn ($qr) => $qr->where('fees.school_id', $sid)))
             ->where('fees.status', 'Pending')
-            ->selectRaw('students.id as student_id, students.name as student_name, students.admission, classes.name as class_name, MIN(fees.day) as earliest_due, SUM(fees.amount) as due_total, COUNT(fees.id) as due_count')
+            ->selectRaw("students.id as student_id, students.name as student_name, students.admission, classes.name as class_name, MIN(fees.day) as earliest_due, SUM({$netPaySql}) as due_total, COUNT(fees.id) as due_count")
             ->groupBy('students.id', 'students.name', 'students.admission', 'classes.name')
             ->orderByDesc('due_total')
             ->limit(10)
             ->get();
 
-        $classBreakdown = DB::table('fees')
+        $classBreakdown = $scopeFees(DB::table('fees')
             ->join('students', 'students.id', '=', 'fees.student_id')
             ->leftJoin('classes', 'classes.id', '=', 'students.class_id')
-            ->when($sid, fn ($qr) => $qr->where('fees.school_id', $sid))
-            ->when($studentScopeId !== null, fn ($qr) => $qr->where('fees.student_id', $studentScopeId))
-            ->selectRaw("COALESCE(classes.name, 'Unassigned') as class_name, SUM(CASE WHEN fees.status = 'Paid' THEN fees.amount ELSE 0 END) as paid_total, SUM(CASE WHEN fees.status = 'Pending' THEN fees.amount ELSE 0 END) as due_total")
+            ->when($sid, fn ($qr) => $qr->where('fees.school_id', $sid)))
+            ->selectRaw("COALESCE(classes.name, 'Unassigned') as class_name, SUM(CASE WHEN fees.status = 'Paid' THEN {$collectedSql} ELSE 0 END) as paid_total, SUM(CASE WHEN fees.status = 'Pending' THEN {$netPaySql} ELSE 0 END) as due_total")
             ->groupBy('classes.name')
             ->get();
 
-        $recentTx = DB::table('fees')
+        $recentTx = $scopeFees(DB::table('fees')
             ->join('students', 'students.id', '=', 'fees.student_id')
-            ->when($sid, fn ($qr) => $qr->where('fees.school_id', $sid))
-            ->when($studentScopeId !== null, fn ($qr) => $qr->where('fees.student_id', $studentScopeId))
+            ->when($sid, fn ($qr) => $qr->where('fees.school_id', $sid)))
             ->where('fees.status', 'Paid')
             ->select('fees.*', 'students.name as student_name', 'students.admission')
             ->orderByDesc('fees.id')
@@ -544,7 +1183,7 @@ class ExtendedSuiteController extends Controller
         $classes = DB::table('classes')->when($sid, fn ($qr) => $qr->where('school_id', $sid))->orderBy('name')->get();
         $students = DB::table('students')
             ->when($sid, fn ($qr) => $qr->where('school_id', $sid))
-            ->when($studentScopeId !== null, fn ($qr) => $qr->where('id', $studentScopeId))
+            ->when($linkedIds !== null, fn ($qr) => empty($linkedIds) ? $qr->whereRaw('1 = 0') : $qr->whereIn('id', $linkedIds))
             ->whereNull('deleted_at')
             ->orderBy('name')
             ->get();
@@ -552,11 +1191,10 @@ class ExtendedSuiteController extends Controller
         $dueFilter = $request->query('due_filter', 'all');
         $historyMonth = trim((string) $request->query('month', ''));
         $historyYear = $request->integer('year');
-        $studentsWithDueQuery = DB::table('fees')
+        $studentsWithDueQuery = $scopeFees(DB::table('fees')
             ->join('students', 'students.id', '=', 'fees.student_id')
             ->leftJoin('classes', 'classes.id', '=', 'students.class_id')
-            ->when($sid, fn ($qr) => $qr->where('fees.school_id', $sid))
-            ->when($studentScopeId !== null, fn ($qr) => $qr->where('fees.student_id', $studentScopeId))
+            ->when($sid, fn ($qr) => $qr->where('fees.school_id', $sid)))
             ->where('fees.status', 'Pending')
             ->when($dueFilter === 'overdue', fn ($qr) => $qr->whereDate('fees.day', '<', $today))
             ->when($dueFilter === 'month', fn ($qr) => $qr->whereMonth('fees.day', now('Asia/Kolkata')->month)->whereYear('fees.day', now('Asia/Kolkata')->year))
@@ -594,6 +1232,7 @@ class ExtendedSuiteController extends Controller
 
         $lateFineRules = DB::table('late_fine_rules')->when($sid, fn ($qr) => $qr->where('school_id', $sid))->get();
         $auditLogs = DB::table('erp_activity')
+            ->when($sid, fn ($qr) => $qr->where('school_id', $sid))
             ->where(fn ($qr) => $qr->whereLike('event', '%Fee%')->orWhereLike('event', '%fee%'))
             ->latest('id')
             ->limit(25)
@@ -603,11 +1242,10 @@ class ExtendedSuiteController extends Controller
         if (!in_array($perPage, [10, 20, 25, 50, 100], true)) {
             $perPage = 20;
         }
-        $allFees = DB::table('fees')
+        $allFees = $scopeFees(DB::table('fees')
             ->join('students', 'students.id', '=', 'fees.student_id')
             ->leftJoin('classes', 'classes.id', '=', 'students.class_id')
-            ->when($sid, fn ($qr) => $qr->where('fees.school_id', $sid))
-            ->when($studentScopeId !== null, fn ($qr) => $qr->where('fees.student_id', $studentScopeId))
+            ->when($sid, fn ($qr) => $qr->where('fees.school_id', $sid)))
             ->when($tab === 'due', fn ($qr) => $qr->where('fees.status', 'Pending'))
             ->when($request->filled('from'), fn ($qr) => $qr->whereDate('fees.day', '>=', $request->query('from')))
             ->when($request->filled('to'), fn ($qr) => $qr->whereDate('fees.day', '<=', $request->query('to')))
@@ -640,6 +1278,7 @@ class ExtendedSuiteController extends Controller
             ? DB::table('fees')->whereIn('student_id', $assignAllIds)->orderBy('day')->get()->groupBy('student_id')
             : collect();
         $assignUnassignLogs = DB::table('erp_activity')
+            ->when($sid, fn ($qr) => $qr->where('school_id', $sid))
             ->where(fn ($qr) => $qr->whereLike('event', '%Unassign%')->orWhereLike('event', '%Revert%'))
             ->latest('id')
             ->limit(25)
@@ -676,13 +1315,133 @@ class ExtendedSuiteController extends Controller
             }
         }
 
+        $feeDiscounts = DB::table('fee_discounts')
+            ->when($sid, fn ($qr) => $qr->where('school_id', $sid))
+            ->where('status', 'Active')
+            ->orderBy('name')
+            ->get();
+        $selectedDiscountId = $request->integer('discount_id');
+
         return view('suite.fees-workspace', compact(
             'school', 'tab', 'totalAssigned', 'totalCollected', 'totalDue', 'collectedToday', 'collectionPct',
             'trendSeries', 'topDefaulters', 'classBreakdown', 'recentTx', 'classes', 'students',
             'studentsWithDue', 'dueDemandTotal', 'duePaidSoFar', 'dueStillOutstanding',
             'feeTypesSummary', 'lateFineRules', 'auditLogs', 'allFees', 'selectedStudent', 'studentFees',
-            'assignClassId', 'assignFeeStatus', 'assignStudents', 'assignStats', 'assignStudentFees', 'assignUnassignLogs', 'classSlipGroups', 'importBatches'
+            'assignClassId', 'assignFeeStatus', 'assignStudents', 'assignStats', 'assignStudentFees', 'assignUnassignLogs', 'classSlipGroups', 'importBatches',
+            'feeDiscounts', 'selectedDiscountId'
         ));
+    }
+
+    public function feeDiscountStore(Request $request)
+    {
+        $sid = $this->activeSchoolId();
+        $schoolId = $request->integer('school_id') ?: $sid;
+        if (!$schoolId) {
+            abort(403, 'Target school is required to create a fee discount.');
+        }
+        \App\Support\SchoolContext::enforce((int) $schoolId);
+
+        $data = $request->validate([
+            'name' => 'required|string|max:120',
+            'code' => 'required|string|max:40',
+            'discount_type' => 'required|in:Fixed,Percentage',
+            'value' => 'required|numeric|min:0.01',
+        ]);
+
+        if ($data['discount_type'] === 'Percentage' && (float) $data['value'] > 100) {
+            return back()->withErrors(['value' => 'Percentage discount cannot exceed 100%.']);
+        }
+
+        DB::table('fee_discounts')->insert([
+            'school_id' => $schoolId,
+            'name' => $data['name'],
+            'code' => strtoupper(trim($data['code'])),
+            'discount_type' => $data['discount_type'],
+            'value' => round((float) $data['value'], 2),
+            'status' => 'Active',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        \App\Support\ActivityLog::record(
+            "Created fee discount '{$data['name']}' ({$data['discount_type']}: {$data['value']})",
+            (int) $schoolId
+        );
+
+        return redirect()->route('suite.fees.workspace', ['tab' => 'discounts'])
+            ->with('status', "Fee discount '{$data['name']}' created.");
+    }
+
+    public function feeDiscountApply(Request $request)
+    {
+        $data = $request->validate([
+            'discount_id' => 'required|integer|exists:fee_discounts,id',
+            'student_id' => 'required|integer|exists:students,id',
+            'fee_ids' => 'nullable|array',
+            'fee_ids.*' => 'integer|exists:fees,id',
+        ]);
+
+        $discount = DB::table('fee_discounts')->where('status', 'Active')->find($data['discount_id']) ?? abort(404);
+        $student = DB::table('students')->whereNull('deleted_at')->find($data['student_id']) ?? abort(404);
+        \App\Support\SchoolContext::enforce((int) $discount->school_id);
+        \App\Support\SchoolContext::enforce((int) $student->school_id);
+
+        if ((int) $discount->school_id !== (int) $student->school_id) {
+            abort(403, 'Discount rule and student must belong to the same school.');
+        }
+
+        if (!empty($data['fee_ids'])) {
+            $requestedFees = DB::table('fees')->whereIn('id', $data['fee_ids'])->get();
+            foreach ($requestedFees as $rf) {
+                \App\Support\SchoolContext::enforce((int) $rf->school_id);
+                if ((int) $rf->student_id !== (int) $student->id || (int) $rf->school_id !== (int) $student->school_id) {
+                    abort(403, 'Selected fee item does not belong to this student or school.');
+                }
+            }
+        }
+
+        $applied = DB::transaction(function () use ($data, $discount, $student) {
+            $pendingFees = DB::table('fees')
+                ->where('student_id', $student->id)
+                ->where('school_id', $student->school_id)
+                ->where('status', 'Pending')
+                ->when(!empty($data['fee_ids']), fn ($q) => $q->whereIn('id', $data['fee_ids']))
+                ->get();
+
+            $count = 0;
+            foreach ($pendingFees as $fee) {
+                $discAmt = \App\Support\FeeDiscountHelper::calculateDiscountAmount(
+                    (float) $fee->amount,
+                    (string) $discount->discount_type,
+                    (float) $discount->value
+                );
+                $net = round(max(0.0, (float) $fee->amount - $discAmt), 2);
+                DB::table('fees')->where('id', $fee->id)->update([
+                    'discount_id' => $discount->id,
+                    'discount_code' => $discount->code,
+                    'discount_amount' => $discAmt,
+                    'net_amount' => $net,
+                    'updated_at' => now(),
+                ]);
+                $count++;
+            }
+
+            if ($count > 0) {
+                \App\Support\ActivityLog::record(
+                    "Applied discount '{$discount->code}' to {$count} pending fee item(s) for student #{$student->id}",
+                    (int) $student->school_id
+                );
+            }
+
+            return $count;
+        });
+
+        if ($applied === 0) {
+            return back()->withErrors(['discount' => 'No pending fee items were eligible for this discount.']);
+        }
+
+        return redirect()->route('suite.fees.workspace', ['tab' => 'collect', 'student_id' => $student->id])
+            ->with('status', "Applied discount '{$discount->code}' to {$applied} fee item(s).");
     }
 
     public function feesCollect(Request $request)
@@ -691,28 +1450,93 @@ class ExtendedSuiteController extends Controller
             'student_id' => 'required|integer|exists:students,id',
             'fee_ids' => 'required|array|min:1',
             'fee_ids.*' => 'integer|exists:fees,id',
+            'discount_id' => 'nullable|integer|exists:fee_discounts,id',
         ]);
-        $sid = $this->activeSchoolId();
 
-        $updated = DB::table('fees')
-            ->whereIn('id', $data['fee_ids'])
-            ->where('student_id', $data['student_id'])
-            ->when($sid, fn ($qr) => $qr->where('school_id', $sid))
-            ->where('status', 'Pending')
-            ->update([
-                'status' => 'Paid',
-                'day' => now('Asia/Kolkata')->toDateString(),
-                'updated_at' => now(),
-            ]);
+        $student = DB::table('students')->whereNull('deleted_at')->find($data['student_id']) ?? abort(404);
+        \App\Support\SchoolContext::enforce((int) $student->school_id);
 
-        DB::table('erp_activity')->insert([
-            'actor' => Auth::user()->name,
-            'event' => "Collected {$updated} fee item(s) for student #{$data['student_id']}",
-            'created_at' => now(),
-        ]);
+        $discount = null;
+        if (!empty($data['discount_id'])) {
+            $discount = DB::table('fee_discounts')->where('status', 'Active')->find($data['discount_id']) ?? abort(404);
+            \App\Support\SchoolContext::enforce((int) $discount->school_id);
+            if ((int) $discount->school_id !== (int) $student->school_id) {
+                abort(403, 'Selected discount rule does not belong to this student school.');
+            }
+        }
+
+        $requestedFees = DB::table('fees')->whereIn('id', $data['fee_ids'])->get();
+        foreach ($requestedFees as $rf) {
+            \App\Support\SchoolContext::enforce((int) $rf->school_id);
+            if ((int) $rf->student_id !== (int) $student->id || (int) $rf->school_id !== (int) $student->school_id) {
+                abort(403, 'Selected fee item does not belong to this student or school.');
+            }
+        }
+
+        $result = DB::transaction(function () use ($data, $student, $discount) {
+            $pendingFees = DB::table('fees')
+                ->whereIn('id', $data['fee_ids'])
+                ->where('student_id', $student->id)
+                ->where('school_id', $student->school_id)
+                ->where('status', 'Pending')
+                ->get();
+
+            $count = 0;
+            $collectedTotal = 0.0;
+            foreach ($pendingFees as $fee) {
+                $discId = $fee->discount_id;
+                $discCode = $fee->discount_code;
+                $discAmt = (float) ($fee->discount_amount ?? 0);
+
+                if ($discount) {
+                    $discId = $discount->id;
+                    $discCode = $discount->code;
+                    $discAmt = \App\Support\FeeDiscountHelper::calculateDiscountAmount(
+                        (float) $fee->amount,
+                        (string) $discount->discount_type,
+                        (float) $discount->value
+                    );
+                }
+
+                $netPayable = round(max(0.0, (float) $fee->amount - $discAmt), 2);
+                $updatedRow = DB::table('fees')
+                    ->where('id', $fee->id)
+                    ->where('status', 'Pending')
+                    ->update([
+                        'discount_id' => $discId,
+                        'discount_code' => $discCode,
+                        'discount_amount' => $discAmt,
+                        'net_amount' => $netPayable,
+                        'status' => 'Paid',
+                        'paid_amount' => $netPayable,
+                        'paid_at' => now(),
+                        'reverted_at' => null,
+                        'revert_reason' => null,
+                        'updated_at' => now(),
+                    ]);
+
+                if ($updatedRow > 0) {
+                    $count++;
+                    $collectedTotal += $netPayable;
+                }
+            }
+
+            if ($count > 0) {
+                \App\Support\ActivityLog::record(
+                    "Collected {$count} fee item(s) (₹" . number_format($collectedTotal, 2) . ") for student #{$student->id}",
+                    (int) $student->school_id
+                );
+            }
+
+            return ['count' => $count, 'total' => $collectedTotal];
+        });
+
+        if ($result['count'] === 0) {
+            return back()->withErrors(['fees' => 'No pending fee items were eligible for collection.']);
+        }
 
         return redirect()->route('suite.fees.workspace', ['tab' => 'collect', 'student_id' => $data['student_id']])
-            ->with('status', "Collected {$updated} fee item(s) successfully.");
+            ->with('status', "Collected {$result['count']} fee item(s) (₹" . number_format($result['total'], 2) . ") successfully.");
     }
 
     public function feesAssign(Request $request)
@@ -725,83 +1549,250 @@ class ExtendedSuiteController extends Controller
             'student_id' => 'nullable|integer|exists:students,id',
             'student_ids' => 'nullable|array',
             'student_ids.*' => 'integer|exists:students,id',
+            'idempotency_key' => 'nullable|string|max:80',
         ]);
-        $sid = $this->activeSchoolId();
 
-        $targetStudents = collect();
+        $sid = \App\Support\SchoolContext::resolve();
+
         if (!empty($data['student_ids'])) {
-            $targetStudents = DB::table('students')->whereIn('id', $data['student_ids'])->when($sid, fn ($qr) => $qr->where('school_id', $sid))->get();
+            $requestedIds = array_values(array_unique(array_map('intval', $data['student_ids'])));
+            $targetStudents = DB::table('students')->whereIn('id', $requestedIds)->get();
+            if ($targetStudents->count() !== count($requestedIds)) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'student_ids' => 'One or more selected students could not be found.',
+                ]);
+            }
+            foreach ($targetStudents as $st) {
+                \App\Support\SchoolContext::enforce((int) $st->school_id);
+                if ($st->deleted_at !== null || in_array($st->status, ['Archived', 'Inactive'], true)) {
+                    throw \Illuminate\Validation\ValidationException::withMessages([
+                        'student_ids' => "Cannot assign fees to archived or inactive student '{$st->name}'.",
+                    ]);
+                }
+            }
+            if ($targetStudents->pluck('school_id')->unique()->count() > 1) {
+                abort(403, 'All selected students must belong to the same school.');
+            }
         } elseif (!empty($data['student_id'])) {
-            $targetStudents = DB::table('students')->where('id', $data['student_id'])->when($sid, fn ($qr) => $qr->where('school_id', $sid))->get();
+            $st = DB::table('students')->where('id', $data['student_id'])->first();
+            if (!$st) {
+                throw \Illuminate\Validation\ValidationException::withMessages(['student_id' => 'Selected student not found.']);
+            }
+            \App\Support\SchoolContext::enforce((int) $st->school_id);
+            if ($st->deleted_at !== null || in_array($st->status, ['Archived', 'Inactive'], true)) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'student_id' => "Cannot assign fees to archived or inactive student '{$st->name}'.",
+                ]);
+            }
+            $targetStudents = collect([$st]);
         } elseif (!empty($data['class_id'])) {
-            $targetStudents = DB::table('students')->where('class_id', $data['class_id'])->when($sid, fn ($qr) => $qr->where('school_id', $sid))->whereNull('deleted_at')->get();
+            $cls = DB::table('classes')->find($data['class_id']);
+            if (!$cls) {
+                throw \Illuminate\Validation\ValidationException::withMessages(['class_id' => 'Selected class not found.']);
+            }
+            \App\Support\SchoolContext::enforce((int) $cls->school_id);
+            $targetStudents = DB::table('students')
+                ->where('class_id', $data['class_id'])
+                ->where('school_id', $cls->school_id)
+                ->whereNull('deleted_at')
+                ->whereNotIn('status', ['Archived', 'Inactive'])
+                ->get();
+        } else {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'student_ids' => 'Select at least one active student or class.',
+            ]);
         }
 
-        $count = 0;
-        foreach ($targetStudents as $st) {
-            DB::table('fees')->insert([
-                'school_id' => $st->school_id,
-                'student_id' => $st->id,
+        if ($targetStudents->isEmpty()) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'student_ids' => 'No active students found for fee assignment.',
+            ]);
+        }
+
+        $schoolId = (int) $targetStudents->first()->school_id;
+        if ($sid !== null && $schoolId !== $sid) {
+            abort(403, 'You are not authorized to assign fees for this school.');
+        }
+
+        $sortedIds = $targetStudents->pluck('id')->map(fn ($v) => (int) $v)->sort()->values()->all();
+        $batchKey = !empty($data['idempotency_key'])
+            ? 'key:' . sha1($schoolId . '|' . trim((string) $data['idempotency_key']))
+            : 'assign:' . sha1($schoolId . '|' . trim($data['name']) . '|' . $data['day'] . '|' . number_format((float) $data['amount'], 2, '.', '') . '|' . implode(',', $sortedIds));
+
+        $outcome = DB::transaction(function () use ($data, $targetStudents, $schoolId, $batchKey) {
+            $existingBatch = DB::table('fee_assignment_batches')->where('batch_key', $batchKey)->first();
+            if ($existingBatch) {
+                return ['retried' => true, 'count' => 0, 'batch_id' => $existingBatch->id];
+            }
+
+            $batchId = DB::table('fee_assignment_batches')->insertGetId([
+                'school_id' => $schoolId,
+                'batch_key' => $batchKey,
                 'name' => $data['name'],
-                'amount' => $data['amount'],
-                'day' => $data['day'],
-                'status' => 'Pending',
+                'amount' => round((float) $data['amount'], 2),
+                'due_date' => $data['day'],
+                'assigned_count' => 0,
+                'created_by' => Auth::user()->name,
                 'created_at' => now(),
                 'updated_at' => now(),
             ]);
-            $count++;
+
+            $count = 0;
+            foreach ($targetStudents as $st) {
+                $alreadyExists = DB::table('fees')
+                    ->where('school_id', $schoolId)
+                    ->where('student_id', $st->id)
+                    ->where('name', $data['name'])
+                    ->whereDate('day', $data['day'])
+                    ->exists();
+                if ($alreadyExists) {
+                    continue;
+                }
+
+                DB::table('fees')->insert([
+                    'school_id' => $st->school_id,
+                    'assignment_batch_id' => $batchId,
+                    'student_id' => $st->id,
+                    'name' => $data['name'],
+                    'amount' => round((float) $data['amount'], 2),
+                    'net_amount' => round((float) $data['amount'], 2),
+                    'day' => $data['day'],
+                    'status' => 'Pending',
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+                $count++;
+            }
+
+            if ($count === 0) {
+                DB::table('fee_assignment_batches')->where('id', $batchId)->delete();
+                return ['retried' => true, 'count' => 0, 'batch_id' => $batchId];
+            }
+
+            DB::table('fee_assignment_batches')->where('id', $batchId)->update([
+                'assigned_count' => $count,
+                'updated_at' => now(),
+            ]);
+
+            \App\Support\ActivityLog::record(
+                "Assigned '{$data['name']}' (Batch #{$batchId}) to {$count} student(s)",
+                $schoolId
+            );
+
+            return ['retried' => false, 'count' => $count, 'batch_id' => $batchId];
+        });
+
+        if ($outcome['retried']) {
+            return redirect()->route('suite.fees.workspace', ['tab' => 'collect'])
+                ->with('status', "Fee assignment batch #{$outcome['batch_id']} already processed (retry-safe, 0 duplicates).");
         }
 
-        DB::table('erp_activity')->insert([
-            'actor' => Auth::user()->name,
-            'event' => "Assigned '{$data['name']}' to {$count} student(s)",
-            'created_at' => now(),
-        ]);
-
         return redirect()->route('suite.fees.workspace', ['tab' => 'collect'])
-            ->with('status', "Assigned '{$data['name']}' (₹" . number_format((float) $data['amount'], 2) . ") to {$count} student(s).");
+            ->with('status', "Assigned '{$data['name']}' (₹" . number_format((float) $data['amount'], 2) . ") to {$outcome['count']} student(s).");
     }
 
     public function feesUnassign(Request $request)
     {
         $data = $request->validate([
-            'name' => 'required|string|max:150',
+            'name' => 'required_without_all:assignment_batch_id,fee_ids|nullable|string|max:150',
+            'day' => 'nullable|date',
+            'assignment_batch_id' => 'nullable|integer|exists:fee_assignment_batches,id',
+            'fee_ids' => 'nullable|array|min:1',
+            'fee_ids.*' => 'integer|exists:fees,id',
             'class_id' => 'nullable|integer|exists:classes,id',
-            'student_ids' => 'required|array|min:1',
+            'student_ids' => 'required_without:fee_ids|nullable|array|min:1',
             'student_ids.*' => 'integer|exists:students,id',
         ]);
-        $sid = $this->activeSchoolId();
 
-        $allowedStudentIds = DB::table('students')
-            ->whereIn('id', $data['student_ids'])
-            ->when($sid, fn ($qr) => $qr->where('school_id', $sid))
-            ->pluck('id')
-            ->all();
+        $schoolId = null;
+        $allowedStudentIds = [];
 
-        $removed = 0;
-        $skippedPaid = 0;
-        if (!empty($allowedStudentIds)) {
-            $skippedPaid = DB::table('fees')
-                ->whereIn('student_id', $allowedStudentIds)
-                ->where('name', $data['name'])
-                ->where('status', 'Paid')
-                ->count();
-            $removed = DB::table('fees')
-                ->whereIn('student_id', $allowedStudentIds)
-                ->where('name', $data['name'])
-                ->where('status', 'Pending')
-                ->delete();
+        if (!empty($data['student_ids'])) {
+            $requestedIds = array_values(array_unique(array_map('intval', $data['student_ids'])));
+            $students = DB::table('students')->whereIn('id', $requestedIds)->get();
+            if ($students->count() !== count($requestedIds)) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'student_ids' => 'One or more selected students could not be found.',
+                ]);
+            }
+            foreach ($students as $st) {
+                \App\Support\SchoolContext::enforce((int) $st->school_id);
+                if ($st->deleted_at !== null || in_array($st->status, ['Archived', 'Inactive'], true)) {
+                    throw \Illuminate\Validation\ValidationException::withMessages([
+                        'student_ids' => "Cannot unassign fees for archived or inactive student '{$st->name}'.",
+                    ]);
+                }
+            }
+            if ($students->pluck('school_id')->unique()->count() > 1) {
+                abort(403, 'All selected students must belong to the same school.');
+            }
+            $schoolId = (int) $students->first()->school_id;
+            $allowedStudentIds = $requestedIds;
         }
 
-        DB::table('erp_activity')->insert([
-            'actor' => Auth::user()->name,
-            'event' => "Unassigned '{$data['name']}' from {$removed} pending item(s)" . ($skippedPaid > 0 ? " ({$skippedPaid} paid skipped)" : ''),
-            'created_at' => now(),
-        ]);
+        if (!empty($data['assignment_batch_id'])) {
+            $batch = DB::table('fee_assignment_batches')->find($data['assignment_batch_id']) ?? abort(404);
+            \App\Support\SchoolContext::enforce((int) $batch->school_id);
+            if ($schoolId !== null && (int) $batch->school_id !== $schoolId) {
+                abort(403, 'Selected batch does not belong to the target students school.');
+            }
+            $schoolId = (int) $batch->school_id;
+        }
 
-        $msg = "Unassigned '{$data['name']}' ({$removed} pending item(s) removed).";
-        if ($skippedPaid > 0) {
-            $msg .= " {$skippedPaid} already-paid item(s) were protected.";
+        if (!empty($data['fee_ids'])) {
+            $feeRows = DB::table('fees')->whereIn('id', $data['fee_ids'])->get();
+            if ($feeRows->count() !== count(array_unique($data['fee_ids']))) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'fee_ids' => 'One or more selected fee items could not be found.',
+                ]);
+            }
+            foreach ($feeRows as $fr) {
+                \App\Support\SchoolContext::enforce((int) $fr->school_id);
+                if ($schoolId !== null && (int) $fr->school_id !== $schoolId) {
+                    abort(403, 'All selected fee items must belong to the same school.');
+                }
+                if (!empty($allowedStudentIds) && !in_array((int) $fr->student_id, $allowedStudentIds, true)) {
+                    abort(403, 'Selected fee item does not belong to the selected student.');
+                }
+                $schoolId = (int) $fr->school_id;
+            }
+        }
+
+        if ($schoolId === null) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'student_ids' => 'Select at least one valid active student or fee item to unassign.',
+            ]);
+        }
+
+        $result = DB::transaction(function () use ($data, $schoolId, $allowedStudentIds) {
+            $scopeQuery = DB::table('fees')
+                ->where('school_id', $schoolId)
+                ->when(!empty($allowedStudentIds), fn ($q) => $q->whereIn('student_id', $allowedStudentIds))
+                ->when(!empty($data['fee_ids']), fn ($q) => $q->whereIn('id', $data['fee_ids']))
+                ->when(!empty($data['assignment_batch_id']), fn ($q) => $q->where('assignment_batch_id', $data['assignment_batch_id']))
+                ->when(empty($data['fee_ids']) && empty($data['assignment_batch_id']) && !empty($data['name']), fn ($q) => $q->where('name', $data['name']))
+                ->when(!empty($data['day']), fn ($q) => $q->whereDate('day', $data['day']));
+
+            $skippedPaid = (clone $scopeQuery)->where('status', 'Paid')->count();
+            $removed = (clone $scopeQuery)->where('status', 'Pending')->delete();
+
+            if ($removed > 0 || $skippedPaid > 0) {
+                $label = !empty($data['assignment_batch_id'])
+                    ? "Batch #{$data['assignment_batch_id']}"
+                    : ($data['name'] ?? 'Selected fee item(s)');
+                \App\Support\ActivityLog::record(
+                    "Unassigned '{$label}' from {$removed} pending item(s)" . ($skippedPaid > 0 ? " ({$skippedPaid} paid skipped)" : ''),
+                    $schoolId
+                );
+            }
+
+            return ['removed' => $removed, 'skippedPaid' => $skippedPaid];
+        });
+
+        $label = $data['name'] ?? (!empty($data['assignment_batch_id']) ? "Batch #{$data['assignment_batch_id']}" : 'Selected fees');
+        $msg = "Unassigned '{$label}' ({$result['removed']} pending item(s) removed).";
+        if ($result['skippedPaid'] > 0) {
+            $msg .= " {$result['skippedPaid']} already-paid item(s) were protected.";
         }
 
         return redirect()->route('suite.fees.workspace', [
@@ -837,11 +1828,12 @@ class ExtendedSuiteController extends Controller
             ]);
             $count++;
         }
-        DB::table('erp_activity')->insert([
-            'actor' => Auth::user()->name,
-            'event' => "Bulk fee entry '{$data['name']}' saved for {$count} student(s)",
-            'created_at' => now(),
-        ]);
+        if ($count > 0 && isset($st)) {
+            \App\Support\ActivityLog::record(
+                "Bulk fee entry '{$data['name']}' saved for {$count} student(s)",
+                (int) $st->school_id
+            );
+        }
         return redirect()->route('suite.fees.workspace', [
             'tab' => 'carry-forward',
             'class_id' => $request->input('class_id'),
@@ -852,8 +1844,9 @@ class ExtendedSuiteController extends Controller
     // ─── STUDENT PROFILE ──────────────────────────────────────────────────────
     public function studentProfile(Request $request, int $id)
     {
-        $studentScopeId = Auth::user()?->linkedStudentId();
-        if ($studentScopeId !== null && $id !== $studentScopeId) {
+        $user = Auth::user();
+        $linkedIds = $user?->linkedStudentIds();
+        if ($linkedIds !== null && !in_array($id, $linkedIds, true)) {
             abort(403, 'You can only view your own student profile.');
         }
         $student = DB::table('students')
@@ -864,55 +1857,89 @@ class ExtendedSuiteController extends Controller
             ->select('students.*', 'classes.name as class_name', 'schools.name as school_name')
             ->first() ?? abort(404);
 
-        $user = Auth::user();
-        $impId = session('impersonating_school_id');
-        $scopedSid = $impId ?: ((!$user->isSuperAdmin() && !$user->hasPermission('platform.schools') && $user->school_id) ? (int) $user->school_id : null);
-        if ($scopedSid && (int) $student->school_id !== (int) $scopedSid) {
-            abort(403, 'You cannot view a student profile from another school.');
+        \App\Support\SchoolContext::enforce((int) $student->school_id, $user, 'You cannot view a student profile from another school.');
+
+        $canFees = $user && $user->hasPermission('module.fees');
+        $canResults = $user && $user->hasPermission('module.results');
+        $canAttendance = $user && $user->hasPermission('module.attendance');
+        $canHealth = $user && $user->hasPermission('module.health_records');
+        $canLibrary = $user && $user->hasPermission('module.library');
+        $canHostel = $user && $user->hasPermission('module.hostels');
+
+        $tabPermissions = [
+            'profile' => true,
+            'fees' => $canFees,
+            'exams' => $canResults,
+            'attendance' => $canAttendance,
+            'health' => $canHealth,
+            'library' => $canLibrary,
+            'hostel' => $canHostel,
+        ];
+
+        $tab = (string) $request->query('tab', 'profile');
+        if (!array_key_exists($tab, $tabPermissions)) {
+            abort(404);
+        }
+        if (!$tabPermissions[$tab]) {
+            abort(403, 'You do not have permission to view this student profile tab.');
         }
 
-        $tab = $request->query('tab', 'profile');
-        $fees = DB::table('fees')->where('student_id', $id)->orderByDesc('day')->get();
-        $totalFees = (float) $fees->sum('amount');
-        $paidFees = (float) $fees->where('status', 'Paid')->sum('amount');
-        $dueFees = (float) $fees->where('status', 'Pending')->sum('amount');
-        $paidPct = $totalFees > 0 ? round(($paidFees / $totalFees) * 100) : 0;
+        $fees = $canFees
+            ? DB::table('fees')->where('student_id', $id)->orderByDesc('day')->get()
+            : collect();
+        $totalFees = $canFees ? (float) $fees->sum('amount') : 0.0;
+        $paidFees = $canFees ? (float) $fees->where('status', 'Paid')->sum('amount') : 0.0;
+        $dueFees = $canFees ? (float) $fees->where('status', 'Pending')->sum('amount') : 0.0;
+        $paidPct = ($canFees && $totalFees > 0) ? round(($paidFees / $totalFees) * 100) : 0;
 
-        $results = DB::table('results')
-            ->join('exams', 'exams.id', '=', 'results.exam_id')
-            ->where('results.student_id', $id)
-            ->select('results.*', 'exams.name as exam_name', 'exams.maximum', 'exams.day')
-            ->orderByDesc('exams.day')
-            ->get();
+        $results = $canResults
+            ? DB::table('results')
+                ->join('exams', 'exams.id', '=', 'results.exam_id')
+                ->where('results.student_id', $id)
+                ->select('results.*', 'exams.name as exam_name', 'exams.maximum', 'exams.day')
+                ->orderByDesc('exams.day')
+                ->get()
+            : collect();
 
-        $avgPct = $results->isNotEmpty()
+        $avgPct = ($canResults && $results->isNotEmpty())
             ? round($results->avg(fn ($r) => $r->maximum > 0 ? ($r->marks / $r->maximum) * 100 : 0), 1)
             : 0;
 
-        $attendance = DB::table('attendance')->where('student_id', $id)->orderByDesc('day')->limit(30)->get();
-        $attSummary = [
-            'present' => DB::table('attendance')->where('student_id', $id)->where('status', 'Present')->count(),
-            'absent' => DB::table('attendance')->where('student_id', $id)->where('status', 'Absent')->count(),
-            'late' => DB::table('attendance')->where('student_id', $id)->where('status', 'Late')->count(),
-        ];
+        $attendance = $canAttendance
+            ? DB::table('attendance')->where('student_id', $id)->orderByDesc('day')->limit(30)->get()
+            : collect();
+        $attSummary = $canAttendance
+            ? [
+                'present' => DB::table('attendance')->where('student_id', $id)->where('status', 'Present')->count(),
+                'absent' => DB::table('attendance')->where('student_id', $id)->where('status', 'Absent')->count(),
+                'late' => DB::table('attendance')->where('student_id', $id)->where('status', 'Late')->count(),
+            ]
+            : ['present' => 0, 'absent' => 0, 'late' => 0];
 
-        $healthRecords = DB::table('health_records')->where('student_id', $id)->latest('id')->get();
-        $libraryIssues = DB::table('library_issues')
-            ->join('library', 'library.id', '=', 'library_issues.library_id')
-            ->where('library_issues.student_id', $id)
-            ->select('library_issues.*', 'library.name as book_name', 'library.author')
-            ->latest('library_issues.id')
-            ->get();
-        $hostelAllocations = DB::table('hostel_allocations')
-            ->join('hostels', 'hostels.id', '=', 'hostel_allocations.hostel_id')
-            ->where('hostel_allocations.student_id', $id)
-            ->select('hostel_allocations.*', 'hostels.name as hostel_name')
-            ->latest('hostel_allocations.id')
-            ->get();
+        $healthRecords = $canHealth
+            ? DB::table('health_records')->where('student_id', $id)->latest('id')->get()
+            : collect();
+        $libraryIssues = $canLibrary
+            ? DB::table('library_issues')
+                ->join('library', 'library.id', '=', 'library_issues.library_id')
+                ->where('library_issues.student_id', $id)
+                ->select('library_issues.*', 'library.name as book_name', 'library.author')
+                ->latest('library_issues.id')
+                ->get()
+            : collect();
+        $hostelAllocations = $canHostel
+            ? DB::table('hostel_allocations')
+                ->join('hostels', 'hostels.id', '=', 'hostel_allocations.hostel_id')
+                ->where('hostel_allocations.student_id', $id)
+                ->select('hostel_allocations.*', 'hostels.name as hostel_name')
+                ->latest('hostel_allocations.id')
+                ->get()
+            : collect();
 
         return view('suite.student-profile', compact(
             'student', 'tab', 'fees', 'totalFees', 'paidFees', 'dueFees', 'paidPct',
-            'results', 'avgPct', 'attendance', 'attSummary', 'healthRecords', 'libraryIssues', 'hostelAllocations'
+            'results', 'avgPct', 'attendance', 'attSummary', 'healthRecords', 'libraryIssues', 'hostelAllocations',
+            'canFees', 'canResults', 'canAttendance', 'canHealth', 'canLibrary', 'canHostel', 'tabPermissions'
         ));
     }
 }

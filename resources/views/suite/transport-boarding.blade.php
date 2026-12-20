@@ -20,6 +20,7 @@
         </div>
     </section>
 
+    @if(auth()->user()->hasPermission('records.write'))
     <section class="card" style="align-self:start">
         <header class="card-header"><div><h2>Mark Boarding</h2></div></header>
         <form method="post" action="{{ route('suite.transport-boarding.store') }}" class="card-body">
@@ -32,5 +33,6 @@
             <button type="submit" class="button btn-orange" style="width:100%">Record Boarding</button>
         </form>
     </section>
+    @endif
 </div>
 @endsection

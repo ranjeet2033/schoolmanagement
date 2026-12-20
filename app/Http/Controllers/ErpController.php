@@ -54,7 +54,13 @@ class ErpController extends Controller
         if (!Auth::attempt($credentials, $request->boolean('remember'))) {
             throw ValidationException::withMessages(['email' => 'Email or password is incorrect.']);
         }
+        $user = Auth::user();
+        if ($err = \App\Support\SchoolContext::statusError($user)) {
+            Auth::logout();
+            throw ValidationException::withMessages(['email' => $err]);
+        }
         $request->session()->regenerate();
+        $this->recordLoginLog($user, $request);
         $this->activity('Signed in');
         return redirect()->intended(route('dashboard'));
     }
@@ -114,24 +120,105 @@ class ErpController extends Controller
     public function quickLogin(Request $request)
     {
         abort_unless(app()->environment('local'), 404);
+        $demoAccounts = [
+            'Super Admin' => 'superadmin@example.com',
+            'School Admin' => 'schooladmin@example.com',
+            'Branch Admin' => 'branchadmin@example.com',
+            'Teacher' => 'teacher@example.com',
+            'Accountant' => 'accountant@example.com',
+            'Student / Parent' => 'student@example.com',
+        ];
         $role = (string) $request->input('role');
-        $user = User::where('role', $role)->first() ?? abort(404, 'Demo role account not found.');
+        $email = $demoAccounts[$role] ?? null;
+        $user = $email ? User::where('email', $email)->first() : null;
+        abort_unless($user, 404, 'Explicit demo account not found.');
+        if ($err = \App\Support\SchoolContext::statusError($user)) {
+            return redirect()->route('login')->withErrors(['email' => $err]);
+        }
         Auth::login($user);
         $request->session()->regenerate();
+        $this->recordLoginLog($user, $request);
         $this->activity("Quick signed in as {$user->role}");
         return redirect()->route('dashboard');
     }
 
+    public function showInvite(string $token)
+    {
+        $invite = $this->findValidInvite($token);
+        abort_unless($invite, 404, 'This invitation link is invalid, already used, or expired.');
+        return view('erp.invite', compact('invite', 'token'));
+    }
+
+    public function acceptInvite(Request $request, string $token)
+    {
+        $invite = $this->findValidInvite($token);
+        abort_unless($invite, 404, 'This invitation link is invalid, already used, or expired.');
+
+        $data = $request->validate([
+            'password' => 'required|string|min:8|max:72|confirmed',
+        ]);
+
+        $user = User::findOrFail($invite->user_id);
+        if ($err = \App\Support\SchoolContext::statusError($user)) {
+            return redirect()->route('login')->withErrors(['email' => $err]);
+        }
+
+        DB::transaction(function () use ($user, $invite, $data) {
+            $user->forceFill([
+                'password' => \Illuminate\Support\Facades\Hash::make($data['password']),
+                'remember_token' => null,
+            ])->save();
+
+            DB::table('admin_invitations')->where('id', $invite->id)->update([
+                'used_at' => now(),
+                'updated_at' => now(),
+            ]);
+        });
+
+        DB::table('erp_activity')->insert([
+            'actor' => $user->name,
+            'event' => "Activated School Admin account via invitation ({$invite->school_name})",
+            'created_at' => now(),
+        ]);
+
+        return redirect()->route('login')->with('status', 'Password set successfully. Please sign in with your email and new password.');
+    }
+
+    private function recordLoginLog(User $user, Request $request): void
+    {
+        $roleLabel = strtoupper((string) ($user->role ?? 'USER'));
+        if ($roleLabel === 'SUPER ADMIN') {
+            $roleLabel = 'SUPERADMIN';
+        }
+
+        DB::table('login_logs')->insert([
+            'user_id' => $user->id,
+            'school_id' => $user->school_id,
+            'user_name' => $user->name,
+            'user_email' => $user->email,
+            'role' => $roleLabel,
+            'ip_address' => $request->ip() ?: '127.0.0.1',
+            'location' => 'Local',
+            'device' => \Illuminate\Support\Str::limit((string) ($request->userAgent() ?: 'Web Browser'), 250),
+            'created_at' => now(),
+        ]);
+    }
+
+    private function findValidInvite(string $token): ?object
+    {
+        $hash = hash('sha256', $token);
+        return DB::table('admin_invitations')
+            ->join('schools', 'schools.id', '=', 'admin_invitations.school_id')
+            ->where('admin_invitations.token_hash', $hash)
+            ->whereNull('admin_invitations.used_at')
+            ->where('admin_invitations.expires_at', '>', now())
+            ->select('admin_invitations.*', 'schools.name as school_name')
+            ->first();
+    }
+
     private function scopedSchoolId(): ?int
     {
-        if ($imp = session('impersonating_school_id')) {
-            return (int) $imp;
-        }
-        $user = Auth::user();
-        if ($user && !$user->isSuperAdmin() && !$user->hasPermission('platform.schools') && $user->school_id) {
-            return (int) $user->school_id;
-        }
-        return null;
+        return \App\Support\SchoolContext::resolve();
     }
 
     private function authorizeModule(string $module, bool $write = false): void
@@ -146,11 +233,16 @@ class ErpController extends Controller
 
     public function reports()
     {
-        abort_unless(Auth::user()?->hasPermission('reports.view'), 403);
+        $user = Auth::user();
+        abort_unless($user?->hasPermission('reports.view'), 403);
         $sid = $this->scopedSchoolId();
         $schools = DB::table('schools')->when($sid, fn ($q) => $q->where('id', $sid))->orderBy('name')->get();
-        $students = DB::table('students')->when($sid, fn ($q) => $q->where('school_id', $sid))->selectRaw('school_id, count(*) as total')->groupBy('school_id')->pluck('total', 'school_id');
-        $fees = DB::table('fees')->when($sid, fn ($q) => $q->where('school_id', $sid))->selectRaw('school_id, status, sum(amount) as total')->groupBy('school_id', 'status')->get()->groupBy('school_id');
+        $students = $user->hasPermission('module.students')
+            ? DB::table('students')->when($sid, fn ($q) => $q->where('school_id', $sid))->whereNull('deleted_at')->selectRaw('school_id, count(*) as total')->groupBy('school_id')->pluck('total', 'school_id')
+            : collect();
+        $fees = $user->hasPermission('module.fees')
+            ? DB::table('fees')->when($sid, fn ($q) => $q->where('school_id', $sid))->selectRaw('school_id, status, sum(amount) as total')->groupBy('school_id', 'status')->get()->groupBy('school_id')
+            : collect();
         return view('erp.reports', compact('schools', 'students', 'fees'));
     }
 
@@ -176,8 +268,9 @@ class ErpController extends Controller
         $references = [];
         $sid = $this->scopedSchoolId();
         foreach ($fields as $field => [, $type]) {
-            if (is_string($type) && str_starts_with($type, '@')) {
-                $table = substr($type, 1);
+            $cleanType = is_string($type) && str_starts_with($type, '?') ? substr($type, 1) : $type;
+            if (is_string($cleanType) && str_starts_with($cleanType, '@')) {
+                $table = substr($cleanType, 1);
                 $q = DB::table($table);
                 if ($sid) {
                     if ($table === 'schools') $q->where('id', $sid);
@@ -203,12 +296,17 @@ class ErpController extends Controller
                 $query->where('school_id', $request->integer('school'));
             }
         }
-        $studentScopeId = Auth::user()?->linkedStudentId();
-        if ($studentScopeId !== null) {
+        $linkedIds = Auth::user()?->linkedStudentIds();
+        if ($linkedIds !== null) {
             if ($module === 'students') {
-                $query->where('id', $studentScopeId);
+                empty($linkedIds) ? $query->whereRaw('1 = 0') : $query->whereIn('id', $linkedIds);
             } elseif (isset($fields['student_id'])) {
-                $query->where('student_id', $studentScopeId);
+                empty($linkedIds) ? $query->whereRaw('1 = 0') : $query->whereIn('student_id', $linkedIds);
+            } elseif ($module === 'chat_messages') {
+                $participants = Auth::user()?->linkedParticipantNames() ?? [];
+                empty($participants)
+                    ? $query->whereRaw('1 = 0')
+                    : $query->where(fn ($q) => $q->whereIn('sender_name', $participants)->orWhereIn('recipient_name', $participants));
             }
         }
         $search = trim((string) $request->query('q', ''));
@@ -239,10 +337,16 @@ class ErpController extends Controller
         if ($editing && isset($editing->school_id) && ($sid = $this->scopedSchoolId()) && (int) $editing->school_id !== $sid) {
             abort(403, 'You cannot access records from another school.');
         }
-        $studentScopeId = Auth::user()?->linkedStudentId();
-        if ($editing && $studentScopeId !== null) {
-            $ownerId = $module === 'students' ? (int) $editing->id : (int) ($editing->student_id ?? $studentScopeId);
-            abort_if($ownerId !== $studentScopeId, 403, 'You can only access your own records.');
+        $linkedIds = Auth::user()?->linkedStudentIds();
+        if ($editing && $linkedIds !== null) {
+            if ($module === 'chat_messages') {
+                $participants = Auth::user()?->linkedParticipantNames() ?? [];
+                $allowed = in_array($editing->sender_name ?? '', $participants, true) || in_array($editing->recipient_name ?? '', $participants, true);
+                abort_unless($allowed, 403, 'You can only access your own chat messages.');
+            } else {
+                $ownerId = $module === 'students' ? (int) $editing->id : (int) ($editing->student_id ?? 0);
+                abort_unless(in_array($ownerId, $linkedIds, true), 403, 'You can only access your own records.');
+            }
         }
         return view('erp.records', compact('module', 'title', 'icon', 'color', 'group', 'fields', 'references', 'records', 'editing'));
     }
@@ -378,7 +482,9 @@ class ErpController extends Controller
             foreach ($query->cursor() as $record) {
                 $values = [];
                 foreach ($fields as $field => $definition) {
-                    $value = isset($references[$field]) ? $this->referenceName($references[$field][$record->$field]) : $record->$field;
+                    $value = isset($references[$field])
+                        ? ($record->$field !== null && isset($references[$field][$record->$field]) ? $this->referenceName($references[$field][$record->$field]) : '')
+                        : $record->$field;
                     $values[] = preg_match('/^[\s]*[=+@-]|^[\t\r\n]/', (string) $value) ? "'".$value : $value;
                 }
                 fputcsv($output, $values, ',', '"', '');
@@ -392,9 +498,9 @@ class ErpController extends Controller
         return $record->name ?? '#'.$record->id;
     }
 
-    private function activity(string $event): void
+    private function activity(string $event, ?int $schoolId = null): void
     {
-        DB::table('erp_activity')->insert(['actor' => Auth::user()->name, 'event' => $event, 'created_at' => now()]);
+        \App\Support\ActivityLog::record($event, $schoolId);
     }
 }
 

@@ -16,11 +16,13 @@ Route::post('/setup', [ErpController::class, 'register'])->middleware(['guest', 
 Route::view('/login', 'erp.login')->middleware('guest')->name('login');
 Route::post('/login', [ErpController::class, 'login'])->middleware(['guest', 'throttle:8,1']);
 Route::post('/quick-login', [ErpController::class, 'quickLogin'])->middleware(['guest', 'throttle:20,1'])->name('quick-login');
+Route::get('/invite/{token}', [ErpController::class, 'showInvite'])->name('invite.show');
+Route::post('/invite/{token}', [ErpController::class, 'acceptInvite'])->name('invite.accept');
 
 Route::post('/locale', [ErpController::class, 'setLocale'])->name('locale.set');
 Route::post('/theme', [ErpController::class, 'setTheme'])->name('theme.set');
 
-Route::middleware('auth')->group(function () {
+Route::middleware(['auth', 'active.account'])->group(function () {
     Route::get('/', [PlatformController::class, 'dashboard'])->name('dashboard');
     Route::post('/logout', [ErpController::class, 'logout'])->name('logout');
     Route::post('/notifications/read', [ErpController::class, 'markNotificationsRead'])->name('notifications.read');
@@ -57,6 +59,7 @@ Route::middleware('auth')->group(function () {
                 Route::put('/edit', [PlatformController::class, 'schoolUpdate'])->name('schools.update');
                 Route::post('/impersonate', [PlatformController::class, 'schoolImpersonate'])->name('schools.impersonate');
                 Route::post('/security-reset', [PlatformController::class, 'schoolSecurityReset'])->name('schools.security-reset');
+                Route::post('/retry-invite', [PlatformController::class, 'schoolRetryInvite'])->name('schools.retry-invite');
                 Route::post('/terminate', [PlatformController::class, 'schoolTerminate'])->name('schools.terminate');
             });
         });
@@ -92,7 +95,7 @@ Route::middleware('auth')->group(function () {
 
         Route::prefix('reports')->name('reports.')->group(function () {
             Route::get('/login-logs', [PlatformController::class, 'reportLoginLogs'])->middleware('permission:reports.login-logs')->name('login-logs');
-            Route::delete('/login-logs', [PlatformController::class, 'reportLoginLogsClear'])->middleware('permission:reports.login-logs')->name('login-logs.clear');
+            Route::delete('/login-logs', [PlatformController::class, 'reportLoginLogsClear'])->middleware('permission:reports.login-logs.clear')->name('login-logs.clear');
             Route::get('/schools-usage', [PlatformController::class, 'reportSchoolsUsage'])->middleware('permission:reports.schools-usage')->name('schools-usage');
             Route::get('/fee-collections', [PlatformController::class, 'reportFeeCollections'])->middleware('permission:reports.fee-collections')->name('fee-collections');
             Route::get('/income-expense', [PlatformController::class, 'reportIncomeExpense'])->middleware('permission:reports.income-expense')->name('income-expense');
@@ -127,15 +130,15 @@ Route::middleware('auth')->group(function () {
         Route::get('/import-hub', [SuiteController::class, 'importHub'])->middleware('permission:records.write')->name('import-hub');
         Route::post('/import-hub', [SuiteController::class, 'importRun'])->middleware('permission:records.write')->name('import-hub.run');
         Route::post('/import-hub/{batchId}/undo', [SuiteController::class, 'importUndo'])->middleware('permission:records.write')->whereNumber('batchId')->name('import-hub.undo');
-        Route::get('/undo-center', [SuiteController::class, 'undoCenter'])->middleware('permission:records.write')->name('undo-center');
-        Route::post('/undo-center/setting/{historyId}', [SuiteController::class, 'undoSetting'])->middleware('permission:records.write')->whereNumber('historyId')->name('undo-center.setting');
+        Route::get('/undo-center', [SuiteController::class, 'undoCenter'])->name('undo-center');
+        Route::post('/undo-center/setting/{historyId}', [SuiteController::class, 'undoSetting'])->middleware('permission:platform.settings')->whereNumber('historyId')->name('undo-center.setting');
         Route::post('/undo-center/student/{studentId}', [SuiteController::class, 'restoreStudent'])->middleware('permission:records.write')->whereNumber('studentId')->name('undo-center.restore-student');
         Route::get('/reports-360', [SuiteController::class, 'reports360'])->middleware('permission:reports.view')->name('reports-360');
         Route::get('/navigator', [SuiteController::class, 'navigator'])->name('navigator');
         Route::get('/payrolls/{id}/slip', [SuiteController::class, 'payrollSlip'])->middleware('permission:module.payrolls')->whereNumber('id')->name('payrolls.slip');
         Route::get('/courses/{id}', [SuiteController::class, 'courseManage'])->middleware('permission:module.online_courses')->whereNumber('id')->name('courses.manage');
         Route::post('/courses/{id}/lessons', [SuiteController::class, 'courseLessonAdd'])->middleware(['permission:module.online_courses', 'permission:records.write'])->whereNumber('id')->name('courses.lesson');
-        Route::get('/exams/{id}/questions', [SuiteController::class, 'examQuestions'])->middleware('permission:module.online_exams')->whereNumber('id')->name('exams.questions');
+        Route::get('/exams/{id}/questions', [SuiteController::class, 'examQuestions'])->middleware(['permission:module.online_exams', 'permission:records.write'])->whereNumber('id')->name('exams.questions');
         Route::post('/exams/{id}/questions', [SuiteController::class, 'examQuestionAdd'])->middleware(['permission:module.online_exams', 'permission:records.write'])->whereNumber('id')->name('exams.question.add');
         Route::get('/rooms-finder', [SuiteController::class, 'roomsFinder'])->middleware('permission:module.rooms')->name('rooms-finder');
 
@@ -167,6 +170,8 @@ Route::middleware('auth')->group(function () {
         Route::post('/promotions', [ExtendedSuiteController::class, 'promoteStore'])->middleware(['permission:module.students', 'permission:records.write'])->name('promotions.store');
         Route::post('/promotions/{id}/undo', [ExtendedSuiteController::class, 'promoteUndo'])->middleware(['permission:module.students', 'permission:records.write'])->whereNumber('id')->name('promotions.undo');
         Route::get('/fees', [ExtendedSuiteController::class, 'feesWorkspace'])->middleware('permission:module.fees')->name('fees.workspace');
+        Route::post('/fees/discounts', [ExtendedSuiteController::class, 'feeDiscountStore'])->middleware(['permission:module.fees', 'permission:records.write'])->name('fees.discounts.store');
+        Route::post('/fees/discounts/apply', [ExtendedSuiteController::class, 'feeDiscountApply'])->middleware(['permission:module.fees', 'permission:records.write'])->name('fees.discounts.apply');
         Route::post('/fees/collect', [ExtendedSuiteController::class, 'feesCollect'])->middleware(['permission:module.fees', 'permission:records.write'])->name('fees.collect');
         Route::post('/fees/assign', [ExtendedSuiteController::class, 'feesAssign'])->middleware(['permission:module.fees', 'permission:records.write'])->name('fees.assign');
         Route::post('/fees/unassign', [ExtendedSuiteController::class, 'feesUnassign'])->middleware(['permission:module.fees', 'permission:records.write'])->name('fees.unassign');

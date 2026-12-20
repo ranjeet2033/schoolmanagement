@@ -12,35 +12,37 @@ use Illuminate\Validation\Rule;
 
 class PlatformController extends Controller
 {
-    private function activity(string $event): void
+    private function activity(string $event, ?int $schoolId = null): void
     {
-        DB::table('erp_activity')->insert([
-            'actor' => Auth::user()?->name ?? 'System',
-            'event' => $event,
-            'created_at' => now(),
-        ]);
+        \App\Support\ActivityLog::record($event, $schoolId);
     }
 
     public function dashboard()
     {
         $user = Auth::user();
         $impersonatingId = session('impersonating_school_id');
-        if ($impersonatingId || ($user && !$user->isSuperAdmin() && !$user->hasPermission('platform.schools'))) {
-            return $this->schoolDashboard($impersonatingId ?: $user->school_id);
+        if ($impersonatingId || ($user && \App\Support\SchoolContext::userScope($user) === 'school')) {
+            return $this->schoolDashboard(\App\Support\SchoolContext::resolve($user, true));
         }
 
         $schoolsCount = DB::table('schools')->count();
         $activeSubs = DB::table('schools')->where('status', 'Active')->count();
         $inactiveSubs = $schoolsCount - $activeSubs;
 
+        $collectedExpr = \App\Support\InvoiceBilling::collectedSql('invoices');
         $monthRevenue = (float) DB::table('invoices')
-            ->where('status', 'Paid')
+            ->whereIn('status', ['Paid', 'Partial'])
+            ->whereNotNull('paid_at')
             ->whereMonth('paid_at', now()->month)
             ->whereYear('paid_at', now()->year)
-            ->sum('total_amount');
+            ->selectRaw("COALESCE(SUM({$collectedExpr}), 0) as total")
+            ->value('total');
 
-        $lifetimeRevenue = (float) DB::table('invoices')->where('status', 'Paid')->sum('total_amount');
-        $pendingOrdersCount = DB::table('invoices')->where('status', 'Pending')->count();
+        $lifetimeRevenue = (float) DB::table('invoices')
+            ->whereIn('status', ['Paid', 'Partial'])
+            ->selectRaw("COALESCE(SUM({$collectedExpr}), 0) as total")
+            ->value('total');
+        $pendingOrdersCount = DB::table('invoices')->whereIn('status', ['Pending', 'Partial'])->count();
         $onlineUsers = max(1, DB::table('sessions')->where('last_activity', '>=', now()->subMinutes(15)->timestamp)->count());
 
         $studentsCount = DB::table('students')->count();
@@ -79,10 +81,12 @@ class PlatformController extends Controller
         for ($i = 5; $i >= 0; $i--) {
             $month = now()->subMonths($i);
             $sum = (float) DB::table('invoices')
-                ->where('status', 'Paid')
+                ->whereIn('status', ['Paid', 'Partial'])
+                ->whereNotNull('paid_at')
                 ->whereMonth('paid_at', $month->month)
                 ->whereYear('paid_at', $month->year)
-                ->sum('total_amount');
+                ->selectRaw("COALESCE(SUM({$collectedExpr}), 0) as total")
+                ->value('total');
             $revenueSeries[] = ['label' => $month->format('M'), 'value' => $sum];
         }
 
@@ -144,13 +148,20 @@ class PlatformController extends Controller
         $studentsCount = $sid ? DB::table('students')->where('school_id', $sid)->whereNull('deleted_at')->count() : 0;
         $staffCount = $sid ? DB::table('staff')->where('school_id', $sid)->count() : 0;
 
-        $today = now('Asia/Kolkata')->toDateString();
+        $schoolTz = ($school && isset($school->timezone) && in_array($school->timezone, timezone_identifiers_list(), true))
+            ? $school->timezone
+            : 'Asia/Kolkata';
+        $schoolNow = now($schoolTz);
+        $today = $schoolNow->toDateString();
         $attPresent = $sid ? DB::table('attendance')->where('school_id', $sid)->where('day', $today)->where('status', 'Present')->count() : 0;
         $attTotal = $sid ? DB::table('attendance')->where('school_id', $sid)->where('day', $today)->count() : 0;
 
-        $studentScopeId = $user?->linkedStudentId();
-        $collectedFees = $sid ? (float) DB::table('fees')->where('school_id', $sid)->when($studentScopeId !== null, fn ($q) => $q->where('student_id', $studentScopeId))->where('status', 'Paid')->sum('amount') : 0.0;
-        $dueFees = $sid ? (float) DB::table('fees')->where('school_id', $sid)->when($studentScopeId !== null, fn ($q) => $q->where('student_id', $studentScopeId))->where('status', 'Pending')->sum('amount') : 0.0;
+        $linkedIds = $user?->linkedStudentIds();
+        $scopeSchoolFees = fn ($q) => $linkedIds === null
+            ? $q
+            : (empty($linkedIds) ? $q->whereRaw('1 = 0') : $q->whereIn('student_id', $linkedIds));
+        $collectedFees = $sid ? (float) $scopeSchoolFees(DB::table('fees')->where('school_id', $sid))->where('status', 'Paid')->sum('amount') : 0.0;
+        $dueFees = $sid ? (float) $scopeSchoolFees(DB::table('fees')->where('school_id', $sid))->where('status', 'Pending')->sum('amount') : 0.0;
         $incomeTotal = $sid ? (float) DB::table('accounts_ledger')->where('school_id', $sid)->where('entry_type', 'Income')->sum('amount') : 0.0;
         if ($incomeTotal <= 0) {
             $incomeTotal = $collectedFees;
@@ -163,21 +174,67 @@ class PlatformController extends Controller
         // 15-day financial performance series
         $financialSeries = [];
         for ($i = 14; $i >= 0; $i--) {
-            $d = now('Asia/Kolkata')->subDays($i);
+            $d = $schoolNow->copy()->subDays($i);
             $dayStr = $d->toDateString();
             $amt = $sid ? (float) DB::table('fees')->where('school_id', $sid)->where('status', 'Paid')->whereDate('day', $dayStr)->sum('amount') : 0.0;
             $financialSeries[] = ['label' => $d->format('M d'), 'value' => $amt];
         }
 
-        $liveProtocol = DB::table('erp_activity')->latest('id')->limit(8)->get();
+        $liveProtocol = $sid
+            ? DB::table('erp_activity')->where('school_id', $sid)->latest('id')->limit(8)->get()
+            : collect();
 
         $upcomingEvents = $sid
-            ? DB::table('exams')->where('school_id', $sid)->orderBy('day')->limit(4)->get(['name', 'day'])
+            ? DB::table('exams')
+                ->where('school_id', $sid)
+                ->whereDate('day', '>=', $today)
+                ->orderBy('day')
+                ->orderBy('id')
+                ->limit(4)
+                ->get(['name', 'day'])
             : collect();
 
-        $birthdays = $sid
-            ? DB::table('students')->where('school_id', $sid)->whereNull('deleted_at')->limit(4)->get(['name', 'admission'])
-            : collect();
+        $dobColumn = collect(['dob', 'date_of_birth', 'birth_date'])
+            ->first(fn (string $col) => \Illuminate\Support\Facades\Schema::hasColumn('students', $col));
+        $dobAvailable = false;
+        $birthdays = collect();
+        if ($sid && $dobColumn) {
+            $studentsWithDob = DB::table('students')
+                ->where('school_id', $sid)
+                ->whereNull('deleted_at')
+                ->whereNotNull($dobColumn)
+                ->get(['name', 'admission', $dobColumn]);
+
+            $dobAvailable = $studentsWithDob->isNotEmpty();
+            if ($dobAvailable) {
+                $weekOffsets = [];
+                for ($i = 0; $i < 7; $i++) {
+                    $weekOffsets[$schoolNow->copy()->addDays($i)->format('m-d')] = $i;
+                }
+
+                $birthdays = $studentsWithDob
+                    ->map(function ($row) use ($dobColumn, $weekOffsets) {
+                        $raw = trim((string) ($row->{$dobColumn} ?? ''));
+                        if ($raw === '') {
+                            return null;
+                        }
+                        try {
+                            $md = \Illuminate\Support\Carbon::parse($raw)->format('m-d');
+                        } catch (\Throwable) {
+                            return null;
+                        }
+                        if (!array_key_exists($md, $weekOffsets)) {
+                            return null;
+                        }
+                        $row->_offset = $weekOffsets[$md];
+                        return $row;
+                    })
+                    ->filter()
+                    ->sortBy('_offset')
+                    ->take(4)
+                    ->values();
+            }
+        }
 
         $officialNotices = $sid
             ? DB::table('notices')->where('school_id', $sid)->latest('id')->limit(5)->get()
@@ -211,7 +268,7 @@ class PlatformController extends Controller
         return view('erp.school-dashboard', compact(
             'school', 'studentsCount', 'staffCount', 'attPresent', 'attTotal',
             'collectedFees', 'dueFees', 'incomeTotal', 'leavesCount', 'capacityPct',
-            'financialSeries', 'liveProtocol', 'upcomingEvents', 'birthdays', 'officialNotices', 'quickActions'
+            'financialSeries', 'liveProtocol', 'upcomingEvents', 'birthdays', 'dobAvailable', 'officialNotices', 'quickActions'
         ));
     }
 
@@ -322,8 +379,9 @@ class PlatformController extends Controller
         $data = $request->validate([
             'name' => 'required|string|max:255',
             'city' => 'nullable|string|max:255',
-            'email' => 'required|email|max:255',
+            'email' => ['required', 'email', 'max:255', Rule::unique('users', 'email')],
             'admin_name' => 'nullable|string|max:255',
+            'admin_email' => ['nullable', 'email', 'max:255', Rule::unique('users', 'email')],
             'mobile' => 'nullable|string|max:30',
             'status' => ['nullable', Rule::in(['Active', 'Inactive', 'Suspended'])],
             'plan_id' => 'nullable|exists:plans,id',
@@ -348,6 +406,9 @@ class PlatformController extends Controller
             'received_on' => 'nullable|date',
             'due_days' => 'nullable|integer|min:1|max:365',
             'payment_proof' => 'nullable|file|mimes:jpg,jpeg,png,pdf|max:5120',
+        ], [
+            'email.unique' => 'This email is already registered to an existing user account. Use a unique email.',
+            'admin_email.unique' => 'This administrator email is already registered to an existing user account.',
         ]);
 
         $planId = $data['plan_id'] ?? DB::table('plans')->value('id');
@@ -356,45 +417,57 @@ class PlatformController extends Controller
             ?? ($billingPeriod === 'yearly' ? now()->addYear()->toDateString() : now()->addMonth()->toDateString());
 
         $baseSlug = strtolower(preg_replace('/[^a-zA-Z0-9]/', '', $data['name'])) ?: 'school';
-        $subdomain = $data['subdomain'] ?: $baseSlug;
+        $subdomain = !empty($data['subdomain']) ? $data['subdomain'] : $baseSlug;
         if (DB::table('schools')->where('subdomain', $subdomain)->exists()) {
             $subdomain .= rand(10, 99);
         }
 
-        $id = DB::table('schools')->insertGetId([
-            'name' => $data['name'],
-            'city' => !empty($data['city']) ? $data['city'] : 'India',
-            'email' => $data['email'],
-            'status' => $data['status'] ?? 'Active',
-            'plan_id' => $planId,
-            'subdomain' => $subdomain,
-            'subscription_ends_at' => $endsAt,
-            'billing_details' => json_encode(array_filter([
-                'contact_name' => $data['admin_name'] ?? null,
-                'mobile' => $data['mobile'] ?? null,
-                'onboarding_template' => $data['onboarding_template'] ?? null,
-                'legal_name' => !empty($data['legal_name']) ? $data['legal_name'] : $data['name'],
-                'country' => $data['country'] ?? 'IN',
-                'gst_state' => $data['gst_state'] ?? null,
-                'gstin' => $data['gstin'] ?? null,
-            ])),
-            'feature_toggles' => json_encode(['auto_registration' => false, 'sms_notifications' => true, 'dual_otp' => false]),
-            'module_overrides' => json_encode(array_fill_keys(array_keys(config('erp')), true)),
-            'branding' => json_encode(['use_defaults' => true, 'app_name' => $data['name'], 'primary' => '#0ea5e9']),
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
+        $adminEmail = $data['admin_email'] ?? $data['email'];
+        $adminName = !empty($data['admin_name']) ? $data['admin_name'] : ($data['name'] . ' Admin');
 
-        if (!empty($data['admin_name']) && !User::where('email', $data['email'])->exists()) {
-            User::create([
-                'name' => $data['admin_name'],
+        [$id, $adminUser] = DB::transaction(function () use ($data, $planId, $subdomain, $endsAt, $adminEmail, $adminName) {
+            $schoolId = DB::table('schools')->insertGetId([
+                'name' => $data['name'],
+                'city' => !empty($data['city']) ? $data['city'] : 'India',
                 'email' => $data['email'],
-                'password' => \Illuminate\Support\Str::password(12),
+                'status' => $data['status'] ?? 'Active',
+                'plan_id' => $planId,
+                'subdomain' => $subdomain,
+                'subscription_ends_at' => $endsAt,
+                'billing_details' => json_encode(array_filter([
+                    'contact_name' => $adminName,
+                    'admin_email' => $adminEmail,
+                    'mobile' => $data['mobile'] ?? null,
+                    'onboarding_template' => $data['onboarding_template'] ?? null,
+                    'legal_name' => !empty($data['legal_name']) ? $data['legal_name'] : $data['name'],
+                    'country' => $data['country'] ?? 'IN',
+                    'gst_state' => $data['gst_state'] ?? null,
+                    'gstin' => $data['gstin'] ?? null,
+                ])),
+                'feature_toggles' => json_encode(['auto_registration' => false, 'sms_notifications' => true, 'dual_otp' => false]),
+                'module_overrides' => json_encode(array_fill_keys(array_keys(config('erp')), true)),
+                'branding' => json_encode(['use_defaults' => true, 'app_name' => $data['name'], 'primary' => '#0ea5e9']),
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+            $admin = User::create([
+                'name' => $adminName,
+                'email' => $adminEmail,
+                'password' => \Illuminate\Support\Str::password(20),
                 'role' => 'School Admin',
-                'school_id' => $id,
+                'school_id' => $schoolId,
                 'status' => 'Active',
             ]);
-        }
+
+            $bd = json_decode((string) DB::table('schools')->where('id', $schoolId)->value('billing_details'), true) ?: [];
+            $bd['admin_user_id'] = $admin->id;
+            DB::table('schools')->where('id', $schoolId)->update(['billing_details' => json_encode($bd)]);
+
+            return [$schoolId, $admin];
+        });
+
+        $inviteResult = $this->sendAdminInvitation($id, $data['name'], $adminUser);
 
         $paymentStatus = $data['payment_status'] ?? 'no_bill';
         if ($paymentStatus !== 'no_bill' && $planId) {
@@ -413,16 +486,13 @@ class PlatformController extends Controller
             };
             $totalAmount = $taxTreatment === 'gst_exclusive' ? $netSubtotal + $taxAmount : $netSubtotal;
 
-            $paidAmt = match ($paymentStatus) {
-                'paid' => $totalAmount,
-                'part_paid' => min((float) ($data['paid_amount'] ?? 0), $totalAmount),
-                default => 0.0,
+            $reconciledInv = match ($paymentStatus) {
+                'paid', 'complimentary' => ['status' => 'Paid', 'paid_amount' => $totalAmount],
+                'part_paid' => \App\Support\InvoiceBilling::reconcile($totalAmount, (float) ($data['paid_amount'] ?? 0)),
+                default => ['status' => 'Pending', 'paid_amount' => 0.0],
             };
-            $invStatus = match ($paymentStatus) {
-                'paid', 'complimentary' => 'Paid',
-                'part_paid' => 'Partial',
-                default => 'Pending',
-            };
+            $paidAmt = $reconciledInv['paid_amount'];
+            $invStatus = $reconciledInv['status'];
 
             $proofPath = $request->hasFile('payment_proof')
                 ? $request->file('payment_proof')->store('invoice-proofs', 'public')
@@ -456,7 +526,10 @@ class PlatformController extends Controller
         }
 
         $this->activity("School created: {$data['name']} (#{$id})");
-        return redirect()->route('platform.schools')->with('status', "School '{$data['name']}' created.");
+        $statusMsg = $inviteResult['sent']
+            ? "School '{$data['name']}' created and one-time admin invitation sent to {$adminEmail}."
+            : "School '{$data['name']}' created, but invitation email delivery failed ({$inviteResult['error']}). You can retry from Edit School.";
+        return redirect()->route('platform.schools')->with('status', $statusMsg);
     }
 
     // ─── SCHOOL ANALYTICS ───────────────────────────────────────────────────────
@@ -528,36 +601,22 @@ class PlatformController extends Controller
     {
         $school = DB::table('schools')->find($id) ?? abort(404);
         $backups = DB::table('school_backups')->where('school_id', $id)->latest('id')->get();
-        return view('platform.schools.backups', compact('school', 'backups'));
+        $includedTables = \App\Support\SchoolBackupManager::INCLUDED_TABLES;
+        $excludedData = \App\Support\SchoolBackupManager::EXCLUDED_DATA;
+        $recoveryContract = \App\Support\SchoolBackupManager::recoveryContract($id, $backups->first()?->file_path);
+
+        return view('platform.schools.backups', compact(
+            'school', 'backups', 'includedTables', 'excludedData', 'recoveryContract'
+        ));
     }
 
     public function schoolBackupCreate(int $id)
     {
         $school = DB::table('schools')->find($id) ?? abort(404);
-        $tables = ['classes', 'students', 'staff', 'attendance', 'timetable', 'exams', 'results', 'fees', 'library', 'transport', 'notices'];
-        $snapshot = ['school' => $school, 'exported_at' => now()->toIso8601String(), 'tables' => []];
-        foreach ($tables as $t) {
-            $snapshot['tables'][$t] = DB::table($t)->where('school_id', $id)->get()->toArray();
-        }
+        $backup = app(\App\Support\SchoolBackupManager::class)->createBackup($id, Auth::user()->name);
 
-        $dir = "backups/school_backups/school_{$id}";
-        $fileName = 'backup-'.now()->format('Y-m-d-H-i-s').'.json';
-        $content = json_encode($snapshot, JSON_PRETTY_PRINT);
-        Storage::disk('local')->put("{$dir}/{$fileName}", $content);
-
-        DB::table('school_backups')->insert([
-            'school_id' => $id,
-            'file_name' => $fileName,
-            'file_path' => "{$dir}/{$fileName}",
-            'size_bytes' => strlen($content),
-            'storage_type' => 'local',
-            'created_by' => Auth::user()->name,
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
-
-        $this->activity("Backup created for {$school->name}: {$fileName}");
-        return back()->with('status', "Backup {$fileName} created successfully.");
+        $this->activity("Backup created for {$school->name}: {$backup->file_name}");
+        return back()->with('status', "Backup {$backup->file_name} created and verified successfully.");
     }
 
     public function schoolBackupDownload(int $id, int $backupId)
@@ -676,6 +735,7 @@ class PlatformController extends Controller
             'amount' => $data['amount'],
             'tax_amount' => $tax,
             'total_amount' => $total,
+            'paid_amount' => 0,
             'status' => 'Pending',
             'issued_at' => now()->toDateString(),
             'due_at' => $data['due_at'],
@@ -687,17 +747,39 @@ class PlatformController extends Controller
         return back()->with('status', "Invoice {$num} created.");
     }
 
-    public function schoolInvoicePay(int $id, int $invoiceId)
+    public function schoolInvoicePay(Request $request, int $id, int $invoiceId)
     {
         $invoice = DB::table('invoices')->where('school_id', $id)->find($invoiceId) ?? abort(404);
+        if ($invoice->status === 'Cancelled') {
+            return back()->withErrors(['invoice' => 'Cancelled invoices cannot be paid.']);
+        }
+        if ($invoice->status === 'Paid') {
+            return back()->with('status', "Invoice {$invoice->invoice_number} is already Paid.");
+        }
+
+        $data = $request->validate([
+            'payment_amount' => 'nullable|numeric|min:0.01',
+            'payment_method' => 'nullable|string|max:60',
+        ]);
+
+        $existingPaid = \App\Support\InvoiceBilling::collectedAmount($invoice);
+        $remaining = max(0.0, (float) $invoice->total_amount - $existingPaid);
+        $increment = isset($data['payment_amount'])
+            ? min($remaining, (float) $data['payment_amount'])
+            : $remaining;
+        $reconciled = \App\Support\InvoiceBilling::reconcile((float) $invoice->total_amount, $existingPaid + $increment);
+
         DB::table('invoices')->where('id', $invoiceId)->update([
-            'status' => 'Paid',
+            'status' => $reconciled['status'],
+            'paid_amount' => $reconciled['paid_amount'],
             'paid_at' => now(),
-            'payment_method' => 'Manual / Admin',
+            'payment_method' => $data['payment_method'] ?? ($invoice->payment_method ?: 'Manual / Admin'),
             'updated_at' => now(),
         ]);
-        $this->activity("Marked invoice {$invoice->invoice_number} as Paid");
-        return back()->with('status', "Invoice {$invoice->invoice_number} marked as Paid.");
+
+        $actionLabel = $reconciled['status'] === 'Paid' ? 'Paid' : 'Partial (₹' . number_format($reconciled['paid_amount'], 2) . ')';
+        $this->activity("Marked invoice {$invoice->invoice_number} as {$actionLabel}");
+        return back()->with('status', "Invoice {$invoice->invoice_number} updated to {$reconciled['status']}.");
     }
 
     // ─── EDIT SCHOOL & ACTIONS ──────────────────────────────────────────────────
@@ -710,7 +792,9 @@ class PlatformController extends Controller
         $branding = json_decode($school->branding ?: '{}', true);
         $billingDetails = json_decode($school->billing_details ?: '{}', true);
         $studentsCount = DB::table('students')->where('school_id', $id)->count();
-        return view('platform.schools.edit', compact('school', 'plans', 'toggles', 'overrides', 'branding', 'billingDetails', 'studentsCount'));
+        $boundAdmin = $this->resolveVerifiedSchoolAdmin($id, $school);
+        $latestInvite = DB::table('admin_invitations')->where('school_id', $id)->latest('id')->first();
+        return view('platform.schools.edit', compact('school', 'plans', 'toggles', 'overrides', 'branding', 'billingDetails', 'studentsCount', 'boundAdmin', 'latestInvite'));
     }
 
     public function schoolUpdate(Request $request, int $id)
@@ -837,37 +921,108 @@ class PlatformController extends Controller
     public function schoolSecurityReset(int $id)
     {
         $school = DB::table('schools')->find($id) ?? abort(404);
-        $newPassword = \Illuminate\Support\Str::password(10, true, true, false, false);
+        $admin = $this->resolveVerifiedSchoolAdmin($id, $school);
 
-        $admin = User::where('school_id', $id)->where('role', 'School Admin')->first()
-            ?? User::where('email', $school->email)->first()
-            ?? User::where('school_id', $id)->first();
-
-        if ($admin) {
-            $admin->forceFill([
-                'password' => Hash::make($newPassword),
-                'remember_token' => null,
-            ])->save();
-            $adminEmail = $admin->email;
-        } else {
-            $admin = User::create([
-                'name' => $school->name . ' Admin',
-                'email' => $school->email,
-                'password' => Hash::make($newPassword),
-                'role' => 'School Admin',
-                'school_id' => $id,
-                'status' => 'Active',
+        if (!$admin) {
+            return back()->withErrors([
+                'security_reset' => "No verified School Admin account is bound to {$school->name}. No account was modified.",
             ]);
-            $adminEmail = $admin->email;
         }
 
-        $this->activity("Security reset triggered for {$school->name}");
+        $newPassword = \Illuminate\Support\Str::password(10, true, true, false, false);
+        $admin->forceFill([
+            'password' => Hash::make($newPassword),
+            'remember_token' => null,
+        ])->save();
+
+        $this->activity("Security reset triggered for {$school->name} ({$admin->email})");
 
         return back()->with('security_reset', [
             'school' => $school->name,
-            'email' => $adminEmail,
+            'email' => $admin->email,
             'password' => $newPassword,
         ]);
+    }
+
+    public function schoolRetryInvite(int $id)
+    {
+        $school = DB::table('schools')->find($id) ?? abort(404);
+        $admin = $this->resolveVerifiedSchoolAdmin($id, $school);
+
+        if (!$admin) {
+            return back()->withErrors([
+                'invite' => "No verified School Admin account is bound to {$school->name}.",
+            ]);
+        }
+
+        $result = $this->sendAdminInvitation($id, $school->name, $admin);
+        if (!$result['sent']) {
+            return back()->withErrors(['invite' => "Invitation retry failed: {$result['error']}"]);
+        }
+
+        $this->activity("Retried School Admin invitation for {$school->name} ({$admin->email})");
+        return back()->with('status', "One-time invitation resent to {$admin->email}.");
+    }
+
+    private function resolveVerifiedSchoolAdmin(int $schoolId, object $school): ?User
+    {
+        $billingDetails = json_decode($school->billing_details ?: '{}', true);
+        if (!empty($billingDetails['admin_user_id'])) {
+            $explicit = User::where('id', (int) $billingDetails['admin_user_id'])
+                ->where('school_id', $schoolId)
+                ->where('role', 'School Admin')
+                ->first();
+            if ($explicit) {
+                return $explicit;
+            }
+        }
+
+        return User::where('school_id', $schoolId)
+            ->where('role', 'School Admin')
+            ->orderBy('id')
+            ->first();
+    }
+
+    private function sendAdminInvitation(int $schoolId, string $schoolName, User $admin): array
+    {
+        $plainToken = \Illuminate\Support\Str::random(64);
+        $expiresAt = now()->addHours(48);
+
+        $inviteId = DB::table('admin_invitations')->insertGetId([
+            'school_id' => $schoolId,
+            'user_id' => $admin->id,
+            'email' => $admin->email,
+            'token_hash' => hash('sha256', $plainToken),
+            'delivery_status' => 'pending',
+            'expires_at' => $expiresAt,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        try {
+            \Illuminate\Support\Facades\Mail::to($admin->email)->send(new \App\Mail\SchoolAdminInvitationMail(
+                schoolName: $schoolName,
+                adminName: $admin->name,
+                inviteUrl: route('invite.show', $plainToken),
+                expiresAtFormatted: $expiresAt->format('d M Y, h:i A'),
+            ));
+
+            DB::table('admin_invitations')->where('id', $inviteId)->update([
+                'delivery_status' => 'sent',
+                'sent_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+            return ['sent' => true, 'invite_id' => $inviteId, 'token' => $plainToken];
+        } catch (\Throwable $e) {
+            DB::table('admin_invitations')->where('id', $inviteId)->update([
+                'delivery_status' => 'failed',
+                'delivery_error' => mb_substr($e->getMessage(), 0, 500),
+                'updated_at' => now(),
+            ]);
+
+            return ['sent' => false, 'invite_id' => $inviteId, 'error' => $e->getMessage()];
+        }
     }
 
     public function schoolTerminate(int $id)
@@ -1143,8 +1298,11 @@ class PlatformController extends Controller
         $members = $query->get();
         $roles = DB::table('roles')->orderBy('id')->get();
         $schools = DB::table('schools')->orderBy('name')->get(['id', 'name']);
+        $schoolMap = $schools->pluck('name', 'id');
+        $roleScopes = $roles->pluck('scope', 'name');
+        $incompleteAccounts = \App\Support\SchoolContext::incompleteSchoolUsers();
 
-        return view('platform.team', compact('members', 'counts', 'tab', 'roles', 'schools'));
+        return view('platform.team', compact('members', 'counts', 'tab', 'roles', 'schools', 'schoolMap', 'roleScopes', 'incompleteAccounts'));
     }
 
     public function teamSave(Request $request)
@@ -1153,18 +1311,27 @@ class PlatformController extends Controller
             DB::table('roles')->pluck('name')->all(),
             ['Super Admin', 'Support Manager', 'Billing Manager', 'Developer']
         )));
+        $roleScope = \App\Support\SchoolContext::roleScope((string) $request->input('role'));
         $data = $request->validate([
             'name' => 'required|string|max:255',
             'email' => 'required|email|unique:users,email',
             'role' => ['required', Rule::in($validRoles)],
-            'school_id' => 'nullable|exists:schools,id',
+            'school_id' => $roleScope === 'school'
+                ? 'required|integer|exists:schools,id'
+                : 'nullable|integer|exists:schools,id',
             'password' => 'required|string|min:8|max:72',
+        ], [
+            'school_id.required' => 'Please select a school branch for this school-scoped role.',
         ]);
+        $targetRole = DB::table('roles')->where('name', $data['role'])->first();
+        $this->assertDelegationAllowed($targetRole, null, $roleScope);
+
         User::create([
             'name' => $data['name'],
             'email' => $data['email'],
             'role' => $data['role'],
-            'school_id' => $data['school_id'] ?? null,
+            'role_id' => $targetRole?->id,
+            'school_id' => $roleScope === 'platform' ? ($data['school_id'] ?? null) : (int) $data['school_id'],
             'password' => Hash::make($data['password']),
             'status' => 'Active',
         ]);
@@ -1180,20 +1347,46 @@ class PlatformController extends Controller
         )));
         $data = $request->validate([
             'role' => ['required', Rule::in($validRoles)],
+            'school_id' => 'nullable|integer|exists:schools,id',
         ]);
         if ((int) Auth::id() === $id && $data['role'] !== (Auth::user()->role ?? 'Super Admin')) {
             return back()->withErrors(['team' => 'You cannot change your own active role.']);
         }
         $user = User::findOrFail($id);
-        $user->update(['role' => $data['role']]);
-        $this->activity("Changed role for {$user->name} to {$data['role']}");
-        return back()->with('status', "Updated {$user->name}'s role to {$data['role']}.");
+        $actor = Auth::user();
+        if (!$actor->isSuperAdmin() && ($user->isSuperAdmin() || \App\Support\SchoolContext::userScope($user) === 'platform')) {
+            abort(403, 'Delegated managers cannot modify platform-scoped accounts.');
+        }
+
+        $targetRole = DB::table('roles')->where('name', $data['role'])->first();
+        $roleScope = \App\Support\SchoolContext::roleScope($data['role']);
+        $this->assertDelegationAllowed($targetRole, null, $roleScope);
+
+        $targetSchoolId = $request->has('school_id')
+            ? ($request->filled('school_id') ? (int) $request->input('school_id') : null)
+            : $user->school_id;
+
+        if ($roleScope === 'school' && (!$targetSchoolId || !DB::table('schools')->where('id', (int) $targetSchoolId)->exists())) {
+            return back()->withErrors(['school_id' => "School branch is required for school-scoped role '{$data['role']}'."]);
+        }
+
+        $user->update([
+            'role' => $data['role'],
+            'role_id' => $targetRole?->id,
+            'school_id' => $roleScope === 'platform' ? ($request->has('school_id') ? $targetSchoolId : $user->school_id) : (int) $targetSchoolId,
+        ]);
+        $this->activity("Updated role/school for {$user->name} ({$data['role']})");
+        return back()->with('status', "Updated {$user->name}'s role and school assignment.");
     }
 
     public function teamDelete(int $id)
     {
         if ((int) Auth::id() === $id) {
             return back()->withErrors(['team' => 'You cannot remove your own active account.']);
+        }
+        $targetUser = User::findOrFail($id);
+        if (!Auth::user()->isSuperAdmin() && ($targetUser->isSuperAdmin() || \App\Support\SchoolContext::userScope($targetUser) === 'platform')) {
+            abort(403, 'Delegated managers cannot remove platform-scoped accounts.');
         }
         DB::table('users')->where('id', $id)->delete();
         return back()->with('status', 'Team member removed.');
@@ -1212,7 +1405,8 @@ class PlatformController extends Controller
             'all' => $all->count(),
             'Draft' => $all->where('status', 'Draft')->count(),
             'Pending' => $all->where('status', 'Pending')->count(),
-            'Overdue' => $all->filter(fn ($i) => $i->status !== 'Paid' && $i->due_at < $today)->count(),
+            'Partial' => $all->where('status', 'Partial')->count(),
+            'Overdue' => $all->filter(fn ($i) => !in_array($i->status, ['Paid', 'Cancelled'], true) && $i->due_at < $today)->count(),
             'Paid' => $all->where('status', 'Paid')->count(),
             'Cancelled' => $all->where('status', 'Cancelled')->count(),
         ];
@@ -1222,7 +1416,7 @@ class PlatformController extends Controller
             ->select('invoices.*', 'schools.name as school_name');
 
         if ($statusTab === 'Overdue') {
-            $query->where('invoices.status', '!=', 'Paid')->where('invoices.due_at', '<', $today);
+            $query->whereNotIn('invoices.status', ['Paid', 'Cancelled'])->where('invoices.due_at', '<', $today);
         } elseif ($statusTab !== 'all') {
             $query->where('invoices.status', $statusTab);
         }
@@ -1234,14 +1428,29 @@ class PlatformController extends Controller
         $invoices = $query->paginate(20)->withQueryString();
         $pendingOrders = DB::table('invoices')
             ->join('schools', 'schools.id', '=', 'invoices.school_id')
-            ->where('invoices.status', 'Pending')
+            ->whereIn('invoices.status', ['Pending', 'Partial'])
             ->select('invoices.*', 'schools.name as school_name')
             ->latest('invoices.id')->limit(5)->get();
 
+        $outstandingExpr = \App\Support\InvoiceBilling::outstandingSql('invoices');
+        $collectedExpr = \App\Support\InvoiceBilling::collectedSql('invoices');
+
         $totals = [
-            'outstanding' => (float) DB::table('invoices')->where('status', '!=', 'Paid')->sum('total_amount'),
-            'overdue' => (float) DB::table('invoices')->where('status', '!=', 'Paid')->where('due_at', '<', $today)->sum('total_amount'),
-            'collected_month' => (float) DB::table('invoices')->where('status', 'Paid')->whereMonth('paid_at', now()->month)->sum('total_amount'),
+            'outstanding' => (float) DB::table('invoices')
+                ->selectRaw("COALESCE(SUM({$outstandingExpr}), 0) as total")
+                ->value('total'),
+            'overdue' => (float) DB::table('invoices')
+                ->whereNotIn('status', ['Paid', 'Cancelled'])
+                ->where('due_at', '<', $today)
+                ->selectRaw("COALESCE(SUM({$outstandingExpr}), 0) as total")
+                ->value('total'),
+            'collected_month' => (float) DB::table('invoices')
+                ->whereIn('status', ['Paid', 'Partial'])
+                ->whereNotNull('paid_at')
+                ->whereMonth('paid_at', now()->month)
+                ->whereYear('paid_at', now()->year)
+                ->selectRaw("COALESCE(SUM({$collectedExpr}), 0) as total")
+                ->value('total'),
         ];
         $schools = DB::table('schools')->orderBy('name')->get();
 
@@ -1256,7 +1465,7 @@ class PlatformController extends Controller
 
         $onlineOrders = DB::table('invoices')
             ->join('schools', 'schools.id', '=', 'invoices.school_id')
-            ->where('invoices.status', 'Pending')
+            ->whereIn('invoices.status', ['Pending', 'Partial'])
             ->select('invoices.*', 'schools.name as school_name')
             ->orderByDesc('invoices.id')
             ->paginate(20, ['*'], 'ord_page')
@@ -1264,7 +1473,7 @@ class PlatformController extends Controller
 
         $schoolBreakdown = DB::table('invoices')
             ->join('schools', 'schools.id', '=', 'invoices.school_id')
-            ->selectRaw("schools.id as school_id, schools.name as school_name, COUNT(*) as invoice_count, SUM(invoices.total_amount) as billed, SUM(CASE WHEN invoices.status = 'Paid' THEN invoices.total_amount ELSE COALESCE(invoices.paid_amount, 0) END) as collected")
+            ->selectRaw("schools.id as school_id, schools.name as school_name, COUNT(*) as invoice_count, SUM(invoices.total_amount) as billed, SUM({$collectedExpr}) as collected")
             ->groupBy('schools.id', 'schools.name')
             ->orderByDesc('billed')
             ->get();
@@ -1313,6 +1522,7 @@ class PlatformController extends Controller
             'amount' => $data['amount'],
             'tax_amount' => 0,
             'total_amount' => $data['amount'],
+            'paid_amount' => 0,
             'status' => 'Pending',
             'issued_at' => now()->toDateString(),
             'due_at' => $data['due_at'],
@@ -1421,13 +1631,23 @@ class PlatformController extends Controller
             'permissions' => 'nullable|array',
             'permissions.*' => 'integer|exists:permissions,id',
         ]);
-        DB::table('role_permissions')->where('role_id', $data['role_id'])->delete();
-        foreach ($data['permissions'] ?? [] as $pid) {
-            DB::table('role_permissions')->insert(['role_id' => $data['role_id'], 'permission_id' => $pid]);
+        $targetRole = DB::table('roles')->find($data['role_id']) ?? abort(404);
+        if ($targetRole->slug === 'super-admin' && $targetRole->is_system) {
+            abort(403, 'Owner (Super Admin) role permissions are read-only.');
         }
-        $roleName = DB::table('roles')->where('id', $data['role_id'])->value('name');
-        $this->activity("Updated permissions for role: {$roleName}");
-        return back()->with('status', "Permissions updated for {$roleName}.");
+
+        $permIds = array_values(array_unique(array_map('intval', $data['permissions'] ?? [])));
+        $this->assertDelegationAllowed($targetRole, $permIds, $targetRole->scope);
+
+        DB::transaction(function () use ($data, $permIds) {
+            DB::table('role_permissions')->where('role_id', $data['role_id'])->delete();
+            foreach ($permIds as $pid) {
+                DB::table('role_permissions')->insert(['role_id' => $data['role_id'], 'permission_id' => $pid]);
+            }
+        });
+
+        $this->activity("Updated permissions for role: {$targetRole->name}");
+        return back()->with('status', "Permissions updated for {$targetRole->name}.");
     }
 
     public function createRole(Request $request)
@@ -1440,7 +1660,16 @@ class PlatformController extends Controller
             'permissions.*' => 'integer|exists:permissions,id',
         ]);
 
+        $reservedNames = ['super admin', 'platform owner', 'root', 'school admin', 'branch admin', 'group admin', 'teacher', 'accountant', 'student / parent'];
         $baseSlug = \Illuminate\Support\Str::slug($data['name']) ?: 'custom-role';
+        $reservedSlugs = ['super-admin', 'platform-owner', 'root', 'school-admin', 'branch-admin', 'teacher', 'accountant', 'student-parent'];
+        if (in_array(mb_strtolower(trim($data['name'])), $reservedNames, true) || in_array($baseSlug, $reservedSlugs, true)) {
+            return back()->withErrors(['name' => 'This role name is reserved for a core system role.']);
+        }
+
+        $permIds = array_map('intval', $data['permissions'] ?? []);
+        $this->assertDelegationAllowed(null, $permIds, $data['scope']);
+
         $slug = $baseSlug;
         if (DB::table('roles')->where('slug', $slug)->exists()) {
             $slug .= '-' . rand(10, 99);
@@ -1450,31 +1679,97 @@ class PlatformController extends Controller
             'name' => $data['name'],
             'slug' => $slug,
             'scope' => $data['scope'],
+            'is_system' => false,
             'description' => $data['description'] ?? 'Custom role',
             'created_at' => now(),
             'updated_at' => now(),
         ]);
 
-        foreach ($data['permissions'] ?? [] as $pid) {
+        foreach ($permIds as $pid) {
             DB::table('role_permissions')->insert(['role_id' => $roleId, 'permission_id' => $pid]);
         }
 
         $this->activity("Created custom role: {$data['name']}");
-        return back()->with('status', "Role '{$data['name']}' created with " . count($data['permissions'] ?? []) . ' permissions.');
+        return back()->with('status', "Role '{$data['name']}' created with " . count($permIds) . ' permissions.');
     }
 
-    public function deleteRole(int $id)
+    public function deleteRole(Request $request, int $id)
     {
         $role = DB::table('roles')->find($id) ?? abort(404);
         $protected = ['super-admin', 'school-admin', 'branch-admin', 'teacher', 'accountant', 'student-parent'];
-        if (in_array($role->slug, $protected, true)) {
+        if ($role->is_system || in_array($role->slug, $protected, true)) {
             return back()->withErrors(['roles' => "Core role '{$role->name}' cannot be deleted."]);
         }
+        if (!Auth::user()->isSuperAdmin() && $role->scope === 'platform') {
+            abort(403, 'Delegated managers cannot delete platform-scoped roles.');
+        }
 
-        DB::table('role_permissions')->where('role_id', $id)->delete();
-        DB::table('roles')->where('id', $id)->delete();
+        $inUseCount = User::where('role_id', $id)->orWhere('role', $role->name)->count();
+        $reassignId = $request->integer('reassign_role_id');
+
+        if ($inUseCount > 0) {
+            if (!$reassignId || $reassignId === $id) {
+                return back()->withErrors([
+                    'roles' => "Role '{$role->name}' is assigned to {$inUseCount} user(s). Select a replacement role to reassign them before deleting.",
+                ]);
+            }
+            $replacement = DB::table('roles')->find($reassignId);
+            if (!$replacement) {
+                return back()->withErrors(['roles' => 'Selected replacement role was not found.']);
+            }
+            $this->assertDelegationAllowed($replacement, null, $replacement->scope);
+
+            DB::transaction(function () use ($id, $role, $replacement) {
+                User::where('role_id', $id)
+                    ->orWhere('role', $role->name)
+                    ->update([
+                        'role_id' => $replacement->id,
+                        'role' => $replacement->name,
+                    ]);
+                DB::table('role_permissions')->where('role_id', $id)->delete();
+                DB::table('roles')->where('id', $id)->delete();
+            });
+
+            $this->activity("Deleted role '{$role->name}' and reassigned {$inUseCount} user(s) to '{$replacement->name}'");
+            return back()->with('status', "Role '{$role->name}' deleted and {$inUseCount} user(s) reassigned to '{$replacement->name}'.");
+        }
+
+        DB::transaction(function () use ($id) {
+            DB::table('role_permissions')->where('role_id', $id)->delete();
+            DB::table('roles')->where('id', $id)->delete();
+        });
+
         $this->activity("Deleted custom role: {$role->name}");
         return back()->with('status', "Role '{$role->name}' deleted.");
+    }
+
+    private function assertDelegationAllowed(?object $targetRole, ?array $requestedPermIds, string $scope): void
+    {
+        $actor = Auth::user();
+        if ($actor && $actor->isSuperAdmin()) {
+            return;
+        }
+
+        if ($targetRole && $targetRole->slug === 'super-admin' && $targetRole->is_system) {
+            abort(403, 'Only Super Admin can manage the Super Admin role.');
+        }
+        if ($scope === 'platform' || ($targetRole && $targetRole->scope === 'platform')) {
+            abort(403, 'Delegated managers can only manage school-scoped roles.');
+        }
+
+        $actorPermIds = DB::table('permissions')
+            ->whereIn('slug', $actor ? $actor->rolePermissions() : [])
+            ->pluck('id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+
+        $checkIds = $requestedPermIds ?? ($targetRole
+            ? DB::table('role_permissions')->where('role_id', $targetRole->id)->pluck('permission_id')->map(fn ($id) => (int) $id)->all()
+            : []);
+
+        if (!empty(array_diff($checkIds, $actorPermIds))) {
+            abort(403, 'You cannot grant or assign permissions you do not hold.');
+        }
     }
 
     public function settingsGeneral(Request $request)
@@ -1636,6 +1931,7 @@ class PlatformController extends Controller
 
     public function reportLoginLogsClear()
     {
+        abort_unless(Auth::user()?->hasPermission('reports.login-logs.clear'), 403);
         DB::table('login_logs')->truncate();
         $this->activity('Cleared login logs');
         return back()->with('status', 'Login logs cleared.');
@@ -1658,11 +1954,12 @@ class PlatformController extends Controller
             $query->where(fn ($sub) => $sub->whereLike('schools.name', "%{$q}%")->orWhereLike('schools.email', "%{$q}%"));
         }
 
-        $rows = $query->orderBy('schools.id')->get()->map(function ($s) {
+        $collectedExpr = \App\Support\InvoiceBilling::collectedSql('invoices');
+        $rows = $query->orderBy('schools.id')->get()->map(function ($s) use ($collectedExpr) {
             $s->students_count = DB::table('students')->where('school_id', $s->id)->count();
             $s->staff_count = DB::table('staff')->where('school_id', $s->id)->count();
             $s->classes_count = DB::table('classes')->where('school_id', $s->id)->count();
-            $s->ltv_revenue = (float) DB::table('invoices')->where('school_id', $s->id)->where('status', 'Paid')->sum('total_amount');
+            $s->ltv_revenue = (float) DB::table('invoices')->where('school_id', $s->id)->whereIn('status', ['Paid', 'Partial'])->selectRaw("COALESCE(SUM({$collectedExpr}), 0) as total")->value('total');
             return $s;
         });
 
@@ -1672,9 +1969,15 @@ class PlatformController extends Controller
 
     public function reportFeeCollections()
     {
+        $user = Auth::user();
+        $sid = \App\Support\SchoolContext::resolve($user);
+        if (!$user?->hasPermission('module.fees')) {
+            abort(403, 'You do not have permission to view fee collections.');
+        }
         $collections = DB::table('fees')
             ->join('students', 'students.id', '=', 'fees.student_id')
             ->join('schools', 'schools.id', '=', 'fees.school_id')
+            ->when($sid, fn ($q) => $q->where('fees.school_id', $sid))
             ->select('fees.*', 'students.name as student_name', 'students.admission', 'schools.name as school_name')
             ->latest('fees.id')
             ->limit(100)
@@ -1684,8 +1987,16 @@ class PlatformController extends Controller
 
     public function reportIncomeExpense(Request $request)
     {
-        $schoolsQuery = DB::table('schools')->orderBy('name');
-        if ($request->filled('school_id')) $schoolsQuery->where('id', $request->integer('school_id'));
+        $user = Auth::user();
+        $sid = \App\Support\SchoolContext::resolve($user);
+        if (!$user?->hasPermission('module.fees') && !$user?->hasPermission('module.accounts_ledger')) {
+            abort(403, 'You do not have permission to view income & expense reports.');
+        }
+
+        $schoolsQuery = DB::table('schools')->when($sid, fn ($q) => $q->where('id', $sid))->orderBy('name');
+        if (!$sid && $request->filled('school_id')) {
+            $schoolsQuery->where('id', $request->integer('school_id'));
+        }
 
         $summaryRows = $schoolsQuery->get()->map(function ($s) use ($request) {
             $paid = DB::table('fees')->where('school_id', $s->id)->where('status', 'Paid');
@@ -1700,26 +2011,35 @@ class PlatformController extends Controller
             }
             $s->income = (float) $paid->sum('amount');
             $s->pending = (float) $pend->sum('amount');
-            $s->students_count = DB::table('students')->where('school_id', $s->id)->count();
+            $s->students_count = DB::table('students')->where('school_id', $s->id)->whereNull('deleted_at')->count();
             return $s;
         });
 
-        $schools = DB::table('schools')->orderBy('name')->get();
+        $schools = DB::table('schools')->when($sid, fn ($q) => $q->where('id', $sid))->orderBy('name')->get();
         return view('platform.reports.income-expense', compact('summaryRows', 'schools'));
     }
 
     public function reportAttendanceTrends(Request $request)
     {
+        $user = Auth::user();
+        $sid = \App\Support\SchoolContext::resolve($user);
+        if (!$user?->hasPermission('module.attendance')) {
+            abort(403, 'You do not have permission to view attendance trends.');
+        }
         $auditDate = $request->query('date', now()->toDateString());
         $trendSeries = [];
         for ($i = 29; $i >= 0; $i--) {
             $d = now()->subDays($i)->toDateString();
-            $cnt = DB::table('attendance')->where('day', $d)->where('status', 'Present')->count();
+            $cnt = DB::table('attendance')
+                ->when($sid, fn ($q) => $q->where('school_id', $sid))
+                ->where('day', $d)
+                ->where('status', 'Present')
+                ->count();
             $trendSeries[] = ['label' => substr($d, 5), 'value' => $cnt];
         }
 
-        $breakdown = DB::table('schools')->orderBy('id')->get()->map(function ($s) use ($auditDate) {
-            $s->total_students = DB::table('students')->where('school_id', $s->id)->count();
+        $breakdown = DB::table('schools')->when($sid, fn ($q) => $q->where('id', $sid))->orderBy('id')->get()->map(function ($s) use ($auditDate) {
+            $s->total_students = DB::table('students')->where('school_id', $s->id)->whereNull('deleted_at')->count();
             $s->present_students = DB::table('attendance')->where('school_id', $s->id)->where('day', $auditDate)->where('status', 'Present')->count();
             $s->staff_count = DB::table('staff')->where('school_id', $s->id)->count();
             return $s;

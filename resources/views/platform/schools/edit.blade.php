@@ -286,6 +286,30 @@
             </section>
 
             <section class="card">
+                <header class="card-header"><div><h2>Bound School Admin</h2></div></header>
+                <div class="card-body" style="display:grid;gap:8px;font-size:12.5px">
+                    @if(!empty($boundAdmin))
+                        <div><strong>{{ $boundAdmin->name }}</strong> <span class="badge cyan">Verified</span></div>
+                        <div style="color:var(--muted)">{{ $boundAdmin->email }}</div>
+                        @if(!empty($latestInvite))
+                            <div>
+                                Invitation:
+                                <span class="badge {{ $latestInvite->used_at ? 'green' : ($latestInvite->delivery_status === 'failed' ? 'rose' : 'amber') }}">
+                                    {{ $latestInvite->used_at ? 'Activated' : ucfirst($latestInvite->delivery_status) }}
+                                </span>
+                            </div>
+                        @endif
+                        <button type="submit" form="retry-invite-form" class="button secondary" style="min-height:34px;font-size:12px">
+                            Resend / Retry Admin Invitation
+                        </button>
+                    @else
+                        <div class="badge rose">No verified School Admin bound</div>
+                        <small style="color:var(--muted)">Security reset is blocked until a School Admin is assigned to this school.</small>
+                    @endif
+                </div>
+            </section>
+
+            <section class="card">
                 <header class="card-header"><div><h2>Quick Actions</h2></div></header>
                 <div class="card-body" style="display:grid;gap:8px">
                     <a class="button secondary" href="{{ route('platform.schools.analytics', $school->id) }}"><x-erp-icon name="chart"/> View Analytics</a>
@@ -297,6 +321,7 @@
         </aside>
     </div>
 </form>
+<form id="retry-invite-form" method="post" action="{{ route('platform.schools.retry-invite', $school->id) }}" style="display:none">@csrf</form>
 
 <script>
 document.querySelectorAll('[data-mod-toggle]').forEach(btn => {

@@ -6,10 +6,47 @@
 </div>
 
 <div class="subnav-pills">
-    @foreach(['fees' => 'Fees 360', 'attendance' => 'Attendance 360', 'transport' => 'Transport 360', 'staff' => 'Staff 360', 'marksheet' => 'Marksheet Register'] as $k => $lbl)
+    @foreach($allowedTabs as $k => $lbl)
         <a class="subnav-pill {{ $tab === $k ? 'active' : '' }}" href="{{ route('suite.reports-360', ['tab' => $k]) }}">{{ $lbl }}</a>
     @endforeach
 </div>
+
+<section class="card card-body" style="margin-bottom:14px">
+    <div style="display:flex;justify-content:space-between;align-items:end;gap:12px;flex-wrap:wrap">
+        <form method="get" action="{{ route('suite.reports-360') }}" style="display:flex;gap:8px;align-items:end;flex-wrap:wrap">
+            <input type="hidden" name="tab" value="{{ $tab }}">
+            <label style="font-size:11px;font-weight:700">Search<input type="search" name="q" value="{{ $filters['q'] ?? '' }}" placeholder="Student, fee, exam..."></label>
+            <label style="font-size:11px;font-weight:700">Status
+                <select name="status">
+                    <option value="">All</option>
+                    @foreach(\App\Support\ReportViewHelper::ALLOWED_STATUSES as $st)
+                        <option value="{{ $st }}" @selected(($filters['status'] ?? '') === $st)>{{ $st }}</option>
+                    @endforeach
+                </select>
+            </label>
+            <label style="font-size:11px;font-weight:700">From<input type="date" name="from" value="{{ $filters['from'] ?? '' }}"></label>
+            <label style="font-size:11px;font-weight:700">To<input type="date" name="to" value="{{ $filters['to'] ?? '' }}"></label>
+            <button type="submit" class="button secondary">Apply</button>
+        </form>
+
+        <form method="post" action="{{ route('suite.reports-360.save-view') }}" style="display:flex;gap:8px;align-items:end">
+            @csrf
+            <input type="hidden" name="report_tab" value="{{ $tab }}">
+            <input type="hidden" name="filters_query" value="{{ http_build_query($filters ?? []) }}">
+            <label style="font-size:11px;font-weight:700">Save View<input type="text" name="name" required placeholder="e.g. Pending Fees Q4"></label>
+            <button type="submit" class="button primary">Save View</button>
+        </form>
+    </div>
+
+    @if(!empty($savedViews) && $savedViews->isNotEmpty())
+        <div style="margin-top:12px;padding-top:10px;border-top:1px solid var(--line);display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <small style="font-weight:700;color:var(--muted)">Saved Views:</small>
+            @foreach($savedViews as $sv)
+                <a href="{{ route('suite.reports-360', ['view' => $sv->id]) }}" class="badge {{ ($activeViewId ?? null) === (int) $sv->id ? 'cyan' : 'gray' }}">{{ $sv->name }}</a>
+            @endforeach
+        </div>
+    @endif
+</section>
 
 <section class="card">
     <div class="table-wrap">

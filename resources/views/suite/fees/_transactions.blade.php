@@ -37,6 +37,7 @@
                     @forelse($allFees as $idx => $f)
                         @php
                             $isPaid = $f->status === 'Paid';
+                            $netPaid = $isPaid ? (float) ($f->paid_amount ?? \App\Support\FeeDiscountHelper::netPayable($f)) : 0.0;
                             $refCode = $isPaid
                                 ? 'RCPT-' . now()->format('Y') . '-' . str_pad((string) $f->id, 4, '0', STR_PAD_LEFT)
                                 : 'FEE_' . $f->school_id . '_' . str_pad((string) $f->id, 6, '0', STR_PAD_LEFT);
@@ -48,16 +49,23 @@
                             <td>{{ $isPaid ? 'Cash' : 'Online - Gateway' }}</td>
                             <td>₹{{ number_format($f->amount, 2) }}</td>
                             <td>₹0.00</td>
-                            <td><strong>₹{{ number_format($isPaid ? $f->amount : 0, 2) }}</strong></td>
+                            <td><strong>₹{{ number_format($netPaid, 2) }}</strong>@if(($f->discount_amount ?? 0) > 0)<small style="display:block;color:#16a34a;font-size:10px">Disc: -₹{{ number_format((float) $f->discount_amount, 2) }}</small>@endif</td>
                             <td><span class="badge {{ $isPaid ? 'green' : 'amber' }}">{{ $isPaid ? 'Success' : 'Pending' }}</span></td>
-                            <td style="white-space:nowrap">{{ \Illuminate\Support\Carbon::parse($f->day)->format('d M, Y') }}</td>
+                            <td style="white-space:nowrap">
+                                @if($isPaid)
+                                    {{ !empty($f->paid_at) ? \Illuminate\Support\Carbon::parse($f->paid_at)->format('d M, Y') : 'Unknown' }}
+                                @else
+                                    <span style="color:var(--muted)">Pending</span>
+                                @endif
+                                <small style="display:block;color:var(--muted);font-size:10.5px">Due: {{ \Illuminate\Support\Carbon::parse($f->day)->format('d M, Y') }}</small>
+                            </td>
                             <td style="white-space:nowrap">
                                 <div class="row-actions" style="gap:5px">
                                     @if($isPaid)
                                         <a class="button" style="background:#0891b2;color:#fff;min-height:28px;padding:3px 9px;font-size:11px" href="{{ route('suite.fees.workspace', ['tab' => 'collect', 'student_id' => $f->student_id]) }}">Receipt</a>
                                     @endif
                                     @if(!empty($f->phone))
-                                        <a class="button secondary" style="min-height:28px;padding:3px 9px;font-size:11px;color:#16a34a;border-color:#bbf7d0" href="https://wa.me/{{ preg_replace('/\D+/', '', $f->phone) }}?text={{ urlencode('Fee Receipt '.$refCode.' for '.$f->student_name.': ₹'.number_format($f->amount, 2).' ('.$f->status.').') }}" target="_blank" rel="noopener">Send</a>
+                                        <a class="button secondary" style="min-height:28px;padding:3px 9px;font-size:11px;color:#16a34a;border-color:#bbf7d0" href="https://wa.me/{{ preg_replace('/\D+/', '', $f->phone) }}?text={{ urlencode('Fee Receipt '.$refCode.' for '.$f->student_name.': ₹'.number_format($isPaid ? $netPaid : \App\Support\FeeDiscountHelper::netPayable($f), 2).' ('.$f->status.').') }}" target="_blank" rel="noopener">Send</a>
                                     @endif
                                 </div>
                             </td>
@@ -126,7 +134,14 @@
                                     <span style="color:var(--muted)">—</span>
                                 @endif
                             </td>
-                            <td style="white-space:nowrap">{{ \Illuminate\Support\Carbon::parse($f->day)->format('d M, Y') }}</td>
+                            <td style="white-space:nowrap">
+                                @if($isPaid)
+                                    {{ !empty($f->paid_at) ? \Illuminate\Support\Carbon::parse($f->paid_at)->format('d M, Y') : 'Unknown' }}
+                                @else
+                                    <span style="color:var(--muted)">Pending</span>
+                                @endif
+                                <small style="display:block;color:var(--muted);font-size:10.5px">Due: {{ \Illuminate\Support\Carbon::parse($f->day)->format('d M, Y') }}</small>
+                            </td>
                             <td style="white-space:nowrap">
                                 @if(!$isPaid && auth()->user()->hasPermission('records.write'))
                                     <div class="row-actions" style="gap:5px">

@@ -11,6 +11,7 @@
         <header class="card-header"><div><h2>Counter Billing</h2></div><span class="badge green">Today's Z-Report: ₹{{ number_format($zTotal, 2) }}</span></header>
         <form method="post" action="{{ route('suite.canteen.charge') }}" class="card-body">
             @csrf
+            <input type="hidden" name="idempotency_key" value="{{ (string) \Illuminate\Support\Str::uuid() }}">
             <div class="form-grid" style="grid-template-columns:1fr 1fr">
                 <label style="grid-column:1/-1">Student / Wallet *
                     <select name="student_id" required>

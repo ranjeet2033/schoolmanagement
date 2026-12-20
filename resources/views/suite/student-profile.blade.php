@@ -11,8 +11,10 @@
     </div>
 </div>
 
-{{-- Top 4 Colorful KPI Cards --}}
+{{-- Top Colorful KPI Cards --}}
+@if($canFees || $canResults)
 <div class="sp-kpi-grid">
+    @if($canFees)
     <div class="sp-kpi" style="background:linear-gradient(135deg,#2563eb,#1d4ed8)">
         <strong>₹{{ number_format($totalFees, 0) }}</strong>
         <span>TOTAL FEES</span>
@@ -25,11 +27,15 @@
         <strong>₹{{ number_format($dueFees, 0) }}</strong>
         <span>BALANCE DUE</span>
     </div>
+    @endif
+    @if($canResults)
     <div class="sp-kpi" style="background:linear-gradient(135deg,#f59e0b,#d97706)">
         <strong>{{ $avgPct }}%</strong>
         <span>EXAM AVERAGE</span>
     </div>
+    @endif
 </div>
+@endif
 
 <div class="sp-layout">
     {{-- Left Student Card --}}
@@ -44,12 +50,14 @@
 
         <div class="card-body" style="display:grid;gap:14px">
             {{-- Payment Overview Donut --}}
+            @if($canFees)
             <div style="text-align:center;padding-bottom:12px;border-bottom:1px solid var(--line)">
                 <div class="ring" style="--percent:{{ $paidPct }}%;width:94px;height:94px;margin:0 auto 8px">
                     <span style="width:74px;height:74px"><strong style="font-size:18px">{{ $paidPct }}%</strong><small style="font-size:9px;color:var(--muted)">FEES PAID</small></span>
                 </div>
                 <strong style="font-size:11px;letter-spacing:.06em;color:var(--muted)">PAYMENT OVERVIEW</strong>
             </div>
+            @endif
 
             <div class="legend-list" style="font-size:12px">
                 <div class="legend-item"><span>Admission</span><strong>{{ $student->admission }}</strong></div>
@@ -92,7 +100,9 @@
                     'library' => 'Library ('.$libraryIssues->count().')',
                     'hostel' => 'Hostel ('.$hostelAllocations->count().')',
                 ] as $tk => $tl)
-                    <a class="tab-link {{ $tab === $tk ? 'active' : '' }}" href="{{ route('suite.students.profile', ['id' => $student->id, 'tab' => $tk]) }}">{{ $tl }}</a>
+                    @if($tabPermissions[$tk] ?? false)
+                        <a class="tab-link {{ $tab === $tk ? 'active' : '' }}" href="{{ route('suite.students.profile', ['id' => $student->id, 'tab' => $tk]) }}">{{ $tl }}</a>
+                    @endif
                 @endforeach
             </div>
         </div>
@@ -203,12 +213,13 @@
                         <thead><tr><th>Book</th><th>Author</th><th>Issued</th><th>Due</th><th>Status</th></tr></thead>
                         <tbody>
                             @forelse($libraryIssues as $li)
+                                @php $liStatus = !empty($li->returned_at) ? 'Returned' : ($li->status ?? 'Issued'); @endphp
                                 <tr>
                                     <td><strong>{{ $li->book_name }}</strong></td>
                                     <td>{{ $li->author }}</td>
-                                    <td>{{ $li->issued_on }}</td>
-                                    <td>{{ $li->due_on }}</td>
-                                    <td><span class="badge {{ $li->status === 'Returned' ? 'green' : 'amber' }}">{{ $li->status }}</span></td>
+                                    <td>{{ $li->issued_at ?? $li->issued_on ?? '—' }}</td>
+                                    <td>{{ $li->due_at ?? $li->due_on ?? '—' }}</td>
+                                    <td><span class="badge {{ $liStatus === 'Returned' ? 'green' : 'amber' }}">{{ $liStatus }}</span></td>
                                 </tr>
                             @empty
                                 <tr><td colspan="5" class="empty">No books issued.</td></tr>
@@ -228,7 +239,7 @@
                             @forelse($hostelAllocations as $ha)
                                 <tr>
                                     <td><strong>{{ $ha->hostel_name }}</strong></td>
-                                    <td>{{ $ha->room_number }}</td>
+                                    <td>{{ $ha->room_number ?? $ha->allocated_at ?? '—' }}</td>
                                     <td>{{ $ha->bed_number }}</td>
                                     <td><span class="badge green">{{ $ha->status ?? 'Allocated' }}</span></td>
                                 </tr>
@@ -261,7 +272,9 @@
                 </div>
             </section>
 
+            @if($canHealth || $canLibrary || $canHostel)
             <div class="grid-2" style="gap:14px">
+                @if($canHealth)
                 <section class="card" style="border-top:3px solid #e11d48">
                     <header class="card-header" style="min-height:48px"><div><h2 style="font-size:14px">Health &amp; Medical</h2></div></header>
                     <div class="card-body">
@@ -275,15 +288,23 @@
                         @endif
                     </div>
                 </section>
+                @endif
 
+                @if($canLibrary || $canHostel)
                 <section class="card" style="border-top:3px solid #16a34a">
                     <header class="card-header" style="min-height:48px"><div><h2 style="font-size:14px">Campus Facilities</h2></div></header>
                     <div class="card-body sp-info-grid" style="grid-template-columns:1fr">
-                        <div><small>LIBRARY BOOKS</small><strong>{{ $libraryIssues->count() }} issue record(s)</strong></div>
-                        <div><small>HOSTEL ALLOCATION</small><strong>{{ $hostelAllocations->first()->hostel_name ?? 'Day Scholar' }}</strong></div>
+                        @if($canLibrary)
+                            <div><small>LIBRARY BOOKS</small><strong>{{ $libraryIssues->count() }} issue record(s)</strong></div>
+                        @endif
+                        @if($canHostel)
+                            <div><small>HOSTEL ALLOCATION</small><strong>{{ $hostelAllocations->first()->hostel_name ?? 'Day Scholar' }}</strong></div>
+                        @endif
                     </div>
                 </section>
+                @endif
             </div>
+            @endif
         @endif
     </div>
 </div>

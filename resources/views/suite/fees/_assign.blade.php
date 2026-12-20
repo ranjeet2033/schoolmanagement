@@ -89,6 +89,7 @@
 
     <form id="assign-fees-form" method="post" action="{{ route('suite.fees.assign') }}" data-assign-url="{{ route('suite.fees.assign') }}" data-unassign-url="{{ route('suite.fees.unassign') }}">
         @csrf
+        <input type="hidden" name="idempotency_key" value="{{ (string) \Illuminate\Support\Str::uuid() }}">
         <input type="hidden" name="class_id" value="{{ $assignClassId }}">
         <input type="hidden" name="name" id="assign-final-name" value="">
 
@@ -324,7 +325,7 @@
                     if (amtWrap) amtWrap.style.display = 'none';
                     if (amtInput) amtInput.required = false;
                     if (dayWrap) dayWrap.style.opacity = '0.45';
-                    if (dayInput) dayInput.required = false;
+                    if (dayInput) { dayInput.required = false; dayInput.disabled = true; }
                     if (submitBtn) {
                         submitBtn.style.background = '#dc2626';
                         submitBtn.style.boxShadow = '0 4px 12px rgba(220,38,38,.25)';
@@ -339,7 +340,7 @@
                     if (amtWrap) amtWrap.style.display = 'block';
                     if (amtInput) amtInput.required = true;
                     if (dayWrap) dayWrap.style.opacity = '1';
-                    if (dayInput) dayInput.required = true;
+                    if (dayInput) { dayInput.required = true; dayInput.disabled = false; }
                     if (submitBtn) {
                         submitBtn.style.background = '#16a34a';
                         submitBtn.style.boxShadow = '0 4px 12px rgba(22,163,74,.25)';

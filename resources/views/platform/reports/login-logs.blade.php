@@ -4,9 +4,11 @@
 <div class="page-heading">
     <div><h1>User Login Report</h1></div>
     <div class="heading-actions">
+        @if(auth()->user()->hasPermission('reports.login-logs.clear'))
         <form method="post" action="{{ route('platform.reports.login-logs.clear') }}" onsubmit="return confirm('Clear all login logs?')">@csrf @method('DELETE')
             <button type="submit" class="button" style="background:#e11d48;color:#fff"><x-erp-icon name="trash"/> Clear Logs</button>
         </form>
+        @endif
         <a href="{{ route('platform.reports.login-logs', ['export' => 'csv'] + request()->query()) }}" class="button" style="background:#16a34a;color:#fff"><x-erp-icon name="download"/> Export to CSV</a>
     </div>
 </div>

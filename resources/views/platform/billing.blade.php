@@ -77,7 +77,7 @@
                             <td><span class="badge gray">{{ $ord->payment_method ?? 'UpiQr' }}</span></td>
                             <td>{{ \Illuminate\Support\Carbon::parse($ord->issued_at)->format('d M Y') }}</td>
                             <td>{{ \Illuminate\Support\Carbon::parse($ord->due_at)->format('d M Y') }}</td>
-                            <td><strong>₹{{ number_format($ord->total_amount, 2) }}</strong></td>
+                            <td><strong>₹{{ number_format(\App\Support\InvoiceBilling::balanceAmount($ord), 2) }}</strong></td>
                             <td>
                                 <form method="post" action="{{ route('platform.schools.invoices.pay', [$ord->school_id, $ord->id]) }}">@csrf
                                     <button type="submit" class="button btn-orange" style="min-height:30px;padding:4px 12px;font-size:12px">Confirm &amp; Mark Paid</button>
@@ -222,8 +222,8 @@
                 <tbody>
                     @forelse($invoices as $idx => $inv)
                         @php
-                            $balance = $inv->status === 'Paid' ? 0 : max(0, $inv->total_amount - ($inv->paid_amount ?? 0));
-                            $isOverdue = $inv->status !== 'Paid' && $inv->due_at < now()->toDateString();
+                            $balance = \App\Support\InvoiceBilling::balanceAmount($inv);
+                            $isOverdue = !in_array($inv->status, ['Paid', 'Cancelled'], true) && $inv->due_at < now()->toDateString();
                         @endphp
                         <tr>
                             <td>{{ $invoices->firstItem() + $idx }}</td>
@@ -238,6 +238,10 @@
                                     <span class="badge rose">Overdue</span>
                                 @elseif($inv->status === 'Paid')
                                     <span class="badge green">Paid</span>
+                                @elseif($inv->status === 'Partial')
+                                    <span class="badge amber">Partial</span>
+                                @elseif($inv->status === 'Cancelled')
+                                    <span class="badge gray">Cancelled</span>
                                 @else
                                     <span class="badge cyan">Unpaid</span>
                                 @endif
@@ -247,7 +251,7 @@
                                     <button type="button" class="button btn-cyan" style="padding:6px 12px;min-height:32px;font-size:12px" data-dropdown-toggle>Manage ▾</button>
                                     <div class="dropdown-menu" data-dropdown-menu hidden>
                                         <a class="dropdown-item" href="{{ route('platform.schools.billing', $inv->school_id) }}"><x-erp-icon name="eye" style="width:15px;height:15px"/> View School Billing</a>
-                                        @if($inv->status !== 'Paid')
+                                        @if(!in_array($inv->status, ['Paid', 'Cancelled'], true))
                                             <form method="post" action="{{ route('platform.schools.invoices.pay', [$inv->school_id, $inv->id]) }}">@csrf
                                                 <button type="submit" class="dropdown-item"><x-erp-icon name="check" style="width:15px;height:15px;color:#16a34a"/> Mark Paid</button>
                                             </form>

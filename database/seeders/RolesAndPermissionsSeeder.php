@@ -9,7 +9,7 @@ use Illuminate\Support\Facades\Hash;
 
 class RolesAndPermissionsSeeder extends Seeder
 {
-    public function run(): void
+    public function run(bool $withDemoUsers = false): void
     {
         $now = now();
 
@@ -28,6 +28,7 @@ class RolesAndPermissionsSeeder extends Seeder
             // Reports
             ['reports.view', 'View Reports Overview', 'Reports'],
             ['reports.login-logs', 'View Login Logs', 'Reports'],
+            ['reports.login-logs.clear', 'Clear Login Logs', 'Reports'],
             ['reports.schools-usage', 'View Schools Usage', 'Reports'],
             ['reports.fee-collections', 'View Fee Collections', 'Reports'],
             ['reports.income-expense', 'View Income & Expense', 'Reports'],
@@ -87,7 +88,7 @@ class RolesAndPermissionsSeeder extends Seeder
             $permIds[$slug] = DB::table('permissions')->where('slug', $slug)->value('id');
         }
 
-        $schoolAdminPerms = array_values(array_filter(array_keys($permIds), fn ($s) => !str_starts_with($s, 'platform.') && !in_array($s, ['reports.login-logs', 'reports.schools-usage', 'reports.engagement-audit', 'reports.communications'], true)));
+        $schoolAdminPerms = array_values(array_filter(array_keys($permIds), fn ($s) => !str_starts_with($s, 'platform.') && !in_array($s, ['reports.login-logs', 'reports.login-logs.clear', 'reports.schools-usage', 'reports.engagement-audit', 'reports.communications'], true)));
 
         $roles = [
             'Super Admin' => [
@@ -144,22 +145,49 @@ class RolesAndPermissionsSeeder extends Seeder
             ],
         ];
 
-        foreach ($roles as $roleName => $cfg) {
-            DB::table('roles')->updateOrInsert(
-                ['slug' => $cfg['slug']],
-                ['name' => $roleName, 'scope' => $cfg['scope'], 'description' => $cfg['description'], 'is_system' => true, 'created_at' => $now, 'updated_at' => $now]
-            );
-            $roleId = DB::table('roles')->where('slug', $cfg['slug'])->value('id');
+        DB::transaction(function () use ($roles, $permIds, $now) {
+            foreach ($roles as $roleName => $cfg) {
+                $existing = DB::table('roles')->where('slug', $cfg['slug'])->first();
 
-            DB::table('role_permissions')->where('role_id', $roleId)->delete();
-            foreach (array_unique($cfg['perms']) as $pSlug) {
-                if (isset($permIds[$pSlug])) {
-                    DB::table('role_permissions')->insert(['role_id' => $roleId, 'permission_id' => $permIds[$pSlug]]);
+                if ($existing) {
+                    DB::table('roles')->where('id', $existing->id)->update([
+                        'scope' => $cfg['scope'],
+                        'description' => $cfg['description'],
+                        'is_system' => true,
+                        'updated_at' => $now,
+                    ]);
+                    continue;
+                }
+
+                $roleId = DB::table('roles')->insertGetId([
+                    'name' => $roleName,
+                    'slug' => $cfg['slug'],
+                    'scope' => $cfg['scope'],
+                    'description' => $cfg['description'],
+                    'is_system' => true,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ]);
+
+                foreach (array_unique($cfg['perms']) as $pSlug) {
+                    if (isset($permIds[$pSlug])) {
+                        DB::table('role_permissions')->insert([
+                            'role_id' => $roleId,
+                            'permission_id' => $permIds[$pSlug],
+                        ]);
+                    }
                 }
             }
-        }
+        });
 
-        // Seed 6 Role User Accounts
+        if ($withDemoUsers || filter_var(env('SEED_DEMO_USERS', false), FILTER_VALIDATE_BOOLEAN)) {
+            $this->seedDemoUsers();
+        }
+    }
+
+    public function seedDemoUsers(): void
+    {
+        // Seed 6 Opt-In Demo Role User Accounts
         $firstSchoolId = DB::table('schools')->value('id');
         $demoUsers = [
             ['Super Admin', 'superadmin@example.com', 'Super Admin', null],
@@ -171,11 +199,13 @@ class RolesAndPermissionsSeeder extends Seeder
         ];
 
         foreach ($demoUsers as [$name, $email, $role, $schoolId]) {
+            $roleId = DB::table('roles')->where('name', $role)->value('id');
             User::updateOrCreate(
                 ['email' => $email],
                 [
                     'name' => $name,
                     'role' => $role,
+                    'role_id' => $roleId,
                     'school_id' => $schoolId,
                     'status' => 'Active',
                     'password' => Hash::make('Password@1234'),

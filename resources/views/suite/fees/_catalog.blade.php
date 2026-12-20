@@ -116,36 +116,20 @@
                         </tr>
                     </thead>
                     <tbody>
-                        <tr>
-                            <td style="color:#64748b">1</td>
-                            <td><strong>PTA Members</strong></td>
-                            <td><span class="badge gray">PTA-26</span></td>
-                            <td><span class="badge green">Fixed</span></td>
-                            <td>₹1,000.00</td>
-                            <td style="text-align:right">
-                                <a href="{{ route('suite.fees.workspace', ['tab' => 'collect']) }}" class="text-link" style="font-size:12px">Apply →</a>
-                            </td>
-                        </tr>
-                        <tr>
-                            <td style="color:#64748b">2</td>
-                            <td><strong>Sibling Concession</strong></td>
-                            <td><span class="badge gray">SIBLING-10</span></td>
-                            <td><span class="badge cyan">Percentage</span></td>
-                            <td>10%</td>
-                            <td style="text-align:right">
-                                <a href="{{ route('suite.fees.workspace', ['tab' => 'collect']) }}" class="text-link" style="font-size:12px">Apply →</a>
-                            </td>
-                        </tr>
-                        <tr>
-                            <td style="color:#64748b">3</td>
-                            <td><strong>Staff Concession</strong></td>
-                            <td><span class="badge gray">STAFF-50</span></td>
-                            <td><span class="badge cyan">Percentage</span></td>
-                            <td>50%</td>
-                            <td style="text-align:right">
-                                <a href="{{ route('suite.fees.workspace', ['tab' => 'collect']) }}" class="text-link" style="font-size:12px">Apply →</a>
-                            </td>
-                        </tr>
+                        @forelse($feeDiscounts as $idx => $d)
+                            <tr>
+                                <td style="color:#64748b">{{ $idx + 1 }}</td>
+                                <td><strong>{{ $d->name }}</strong></td>
+                                <td><span class="badge gray">{{ $d->code }}</span></td>
+                                <td><span class="badge {{ $d->discount_type === 'Fixed' ? 'green' : 'cyan' }}">{{ $d->discount_type }}</span></td>
+                                <td>{{ $d->discount_type === 'Percentage' ? rtrim(rtrim(number_format((float) $d->value, 2), '0'), '.') . '%' : '₹' . number_format((float) $d->value, 2) }}</td>
+                                <td style="text-align:right">
+                                    <a href="{{ route('suite.fees.workspace', ['tab' => 'collect', 'discount_id' => $d->id]) }}" class="text-link" style="font-size:12px">Apply →</a>
+                                </td>
+                            </tr>
+                        @empty
+                            <tr><td colspan="6" class="empty">No fee discount rules configured for this school yet. Click <strong>+ Add New Discount</strong> to create one.</td></tr>
+                        @endforelse
                     </tbody>
                 </table>
             </div>
@@ -172,13 +156,25 @@
     <div id="add-discount-modal" class="modal-backdrop">
         <div class="modal-panel" style="max-width:480px">
             <header class="modal-header">
-                <h3>Apply Fee Discount</h3>
+                <h3>Add Fee Discount Rule</h3>
                 <button type="button" class="icon-button" onclick="this.closest('.modal-backdrop').classList.remove('open')">✕</button>
             </header>
-            <div class="modal-body" style="display:grid;gap:12px;font-size:13px;color:#334155">
-                <p style="margin:0">Discounts are applied directly during fee collection so every receipt reflects the exact net payable amount.</p>
-                <a href="{{ route('suite.fees.workspace', ['tab' => 'collect']) }}" class="button" style="background:#4f46e5;color:#fff;justify-content:center">Go to Collect Fees →</a>
-            </div>
+            <form method="post" action="{{ route('suite.fees.discounts.store') }}" class="modal-body" style="display:grid;gap:12px;font-size:13px;color:#334155">
+                @csrf
+                @if($school)<input type="hidden" name="school_id" value="{{ $school->id }}">@endif
+                <label>Discount Name *<input type="text" name="name" required placeholder="e.g. Sibling Concession"></label>
+                <div class="form-grid" style="grid-template-columns:1fr 1fr">
+                    <label>Code *<input type="text" name="code" required placeholder="e.g. SIBLING-10"></label>
+                    <label>Type *
+                        <select name="discount_type" required>
+                            <option value="Percentage">Percentage (%)</option>
+                            <option value="Fixed">Fixed (₹)</option>
+                        </select>
+                    </label>
+                </div>
+                <label>Amount / Percentage *<input type="number" step="0.01" min="0.01" name="value" required placeholder="e.g. 10 or 500"></label>
+                <button type="submit" class="button" style="background:#4f46e5;color:#fff;justify-content:center">Save Discount Rule</button>
+            </form>
         </div>
     </div>
 

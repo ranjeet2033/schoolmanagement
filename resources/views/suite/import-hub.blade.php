@@ -17,10 +17,16 @@
                     </select>
                 </label>
                 <label>Data Module *
-                    <select name="module">
-                        <option value="students" @selected(($draft['module'] ?? '') === 'students')>Students (name, admission, guardian, phone)</option>
-                        <option value="staff" @selected(($draft['module'] ?? '') === 'staff')>Staff (name, email, position)</option>
-                        <option value="classes" @selected(($draft['module'] ?? '') === 'classes')>Classes (name, year)</option>
+                    <select name="module" required>
+                        @if(in_array('students', $allowedModules ?? [], true))
+                            <option value="students" @selected(($draft['module'] ?? '') === 'students')>Students (name, admission, guardian, phone)</option>
+                        @endif
+                        @if(in_array('staff', $allowedModules ?? [], true))
+                            <option value="staff" @selected(($draft['module'] ?? '') === 'staff')>Staff (name, email, position)</option>
+                        @endif
+                        @if(in_array('classes', $allowedModules ?? [], true))
+                            <option value="classes" @selected(($draft['module'] ?? '') === 'classes')>Classes (name, year)</option>
+                        @endif
                     </select>
                 </label>
                 <label style="grid-column:1/-1">CSV Rows *
@@ -33,16 +39,30 @@
             </div>
         </form>
 
-        @if(!empty($dryRun))
+        @if(isset($dryRun) || !empty($dryRunHeaderError))
             <div class="card-body" style="border-top:1px solid var(--line);background:#f8fafc">
-                <strong style="display:block;margin-bottom:8px">Dry Run Preview ({{ count($dryRun) }} rows)</strong>
+                <strong style="display:block;margin-bottom:8px">Dry Run Preview ({{ count($dryRun ?? []) }} rows)</strong>
+                @if(!empty($dryRunHeaderError))
+                    <div class="badge rose" style="display:block;margin-bottom:10px;padding:8px 12px">{{ $dryRunHeaderError }}</div>
+                @endif
+                @if(!empty($dryRun))
                 <div class="table-wrap">
-                    <table><thead><tr><th>#</th><th>Parsed Columns</th><th>Validation</th></tr></thead><tbody>
-                        @foreach($dryRun as $idx => $row)
-                            <tr><td>{{ $idx + 1 }}</td><td>{{ implode(' | ', $row['cols']) }}</td><td><span class="badge {{ $row['valid'] ? 'green' : 'rose' }}">{{ $row['valid'] ? 'Ready' : 'Invalid' }}</span></td></tr>
+                    <table><thead><tr><th>Row</th><th>Parsed Columns</th><th>Validation</th></tr></thead><tbody>
+                        @foreach($dryRun as $row)
+                            <tr>
+                                <td>Row {{ $row['row_number'] }}</td>
+                                <td>{{ implode(' | ', $row['cols']) }}</td>
+                                <td>
+                                    <span class="badge {{ $row['valid'] ? 'green' : 'rose' }}">{{ $row['valid'] ? 'Ready' : 'Invalid' }}</span>
+                                    @if(!empty($row['errors']))
+                                        <small style="display:block;color:#dc2626;margin-top:4px">{{ implode(' ', $row['errors']) }}</small>
+                                    @endif
+                                </td>
+                            </tr>
                         @endforeach
                     </tbody></table>
                 </div>
+                @endif
             </div>
         @endif
     </section>
@@ -60,10 +80,12 @@
                         <td>
                             @if($b->undone_at)
                                 <span class="badge gray">Undone</span>
-                            @else
+                            @elseif(\App\Support\ImportUndoAuth::canAccessModule(auth()->user(), (string) $b->module, (int) $b->school_id))
                                 <form method="post" action="{{ route('suite.import-hub.undo', $b->id) }}">@csrf
                                     <button type="submit" class="danger-link">Undo Import</button>
                                 </form>
+                            @else
+                                <span class="badge gray">Restricted</span>
                             @endif
                         </td>
                     </tr>

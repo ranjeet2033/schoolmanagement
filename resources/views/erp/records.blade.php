@@ -73,7 +73,7 @@
                 $value = $record->$field;
             @endphp
             <td>
-            @if(isset($references[$field])) {{ $references[$field][$value]->name ?? '#'.$value }}
+            @if(isset($references[$field])) {{ ($value !== null && $value !== '') ? ($references[$field][$value]->name ?? '#'.$value) : '—' }}
             @elseif($cleanType === 'money') ₹{{ number_format($value, 2) }}
             @elseif($field === 'status') <span class="status {{ strtolower($value) }}">{{ $value }}</span>
             @elseif($cleanType === 'time') {{ substr($value, 0, 5) }}
@@ -83,17 +83,25 @@
             </td>
         @endforeach
         <td><div class="row-actions">
-            @if($module === 'leads' && $record->status !== 'Converted')
+            @if($module === 'leads' && $record->status !== 'Converted' && auth()->user()->hasPermission('records.write'))
                 <form action="{{ route('suite.leads.convert', $record->id) }}" method="post">@csrf<button class="text-link" style="background:none;border:0;color:#16a34a">Convert → Student</button></form>
+            @elseif($module === 'leads' && !empty($record->converted_student_id) && auth()->user()->hasPermission('module.students'))
+                <a class="text-link" href="{{ route('suite.students.profile', $record->converted_student_id) }}">View Student</a>
             @elseif($module === 'payrolls')
                 <a class="text-link" href="{{ route('suite.payrolls.slip', $record->id) }}">Salary Slip</a>
             @elseif($module === 'online_courses')
                 <a class="text-link" href="{{ route('suite.courses.manage', $record->id) }}">Lessons</a>
             @elseif($module === 'online_exams')
-                <a class="text-link" href="{{ route('suite.exams.questions', $record->id) }}">Questions</a>
+                @if(auth()->user()->hasPermission('records.write'))
+                    <a class="text-link" href="{{ route('suite.exams.questions', $record->id) }}">Questions</a>
+                @else
+                    <a class="text-link" href="{{ route('suite.exams.attempt', $record->id) }}">Attempt</a>
+                @endif
             @elseif($module === 'students')
                 <a class="text-link" href="{{ route('suite.students.profile', $record->id) }}">Profile</a>
-                <a class="text-link" href="{{ route('suite.hpc', ['student_id' => $record->id]) }}">HPC</a>
+                @if(auth()->user()->hasPermission('module.results'))
+                    <a class="text-link" href="{{ route('suite.hpc', ['student_id' => $record->id]) }}">HPC</a>
+                @endif
             @endif
             @if(auth()->user()->hasPermission('records.write'))
                 <a class="text-link" href="{{ route('erp.index', ['module'=>$module, 'edit'=>$record->id]) }}#record-form">Edit</a>

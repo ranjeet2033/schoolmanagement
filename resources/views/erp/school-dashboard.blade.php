@@ -195,7 +195,9 @@
                 <div style="display:flex;align-items:center;gap:8px"><x-erp-icon name="badge" style="color:#e11d48;width:16px;height:16px"/><h2 style="font-size:14px">Birthdays</h2></div>
             </header>
             <div class="card-body">
-                @if($birthdays->isEmpty())
+                @if(!($dobAvailable ?? false))
+                    <p style="font-size:12px;color:var(--muted);margin:0;text-align:center">Student dates of birth are not recorded yet.</p>
+                @elseif($birthdays->isEmpty())
                     <p style="font-size:12px;color:var(--muted);margin:0;text-align:center">No birthdays this week.</p>
                 @else
                     <div style="display:grid;gap:6px;font-size:12px">

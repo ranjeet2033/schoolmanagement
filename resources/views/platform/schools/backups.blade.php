@@ -16,15 +16,37 @@
 
 <section class="card" style="margin-bottom:16px">
     <header class="card-header">
-        <div><h2><x-erp-icon name="database" style="color:#0ea5e9"/> Off-site Copies (Cloudflare R2 / Backblaze B2)</h2></div>
-        <span class="badge cyan">Local + Off-site Ready</span>
+        <div><h2><x-erp-icon name="database" style="color:#0ea5e9"/> Scoped Snapshot Coverage &amp; Recovery Contract</h2></div>
+        <span class="badge cyan">Local Storage Only</span>
     </header>
-    <div class="card-body">
-        <p style="margin-bottom:12px;color:var(--muted)">
-            Creating a backup exports all scoped records (classes, students, staff, attendance, timetable, exams, results, fees, library, transport, notices) into a portable JSON snapshot stored under <code>storage/app/backups/school_backups/school_{{ $school->id }}/</code>.
+    <div class="card-body" style="display:grid;gap:12px">
+        <p style="margin:0;color:var(--muted)">
+            Each snapshot exports the school metadata and <strong>{{ count($includedTables) }} core school tables</strong> with a SHA-256 manifest checksum under <code>backups/school_backups/school_{{ $school->id }}/</code> on the <code>local</code> disk. Snapshots are <strong>not</strong> automatically replicated off-site.
         </p>
-        <div style="padding:12px;border:1px solid var(--line);border-radius:8px;background:#f8fafc;font-size:12px">
-            <strong>Total-disaster / manual recovery:</strong> Download any snapshot below and store it off-site. To restore on a new server, drop the file into <code>storage/app/backups/school_backups/school_{{ $school->id }}/</code>.
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;font-size:12.5px">
+            <div style="padding:12px;border:1px solid var(--line);border-radius:8px;background:#f8fafc">
+                <strong style="display:block;margin-bottom:6px;color:#0f766e">Included Tables (Verified Round-Trip)</strong>
+                <div><code>{{ implode('</code>, <code>', $includedTables) }}</code></div>
+            </div>
+            <div style="padding:12px;border:1px solid #fecaca;border-radius:8px;background:#fef2f2">
+                <strong style="display:block;margin-bottom:6px;color:#991b1b">Unsupported / Excluded Data (Not Backed Up)</strong>
+                <ul style="margin:0;padding-left:18px;display:grid;gap:3px;color:#7f1d1d">
+                    @foreach($excludedData as $excluded)
+                        <li>{{ $excluded }}</li>
+                    @endforeach
+                </ul>
+            </div>
+        </div>
+        <div style="padding:12px;border:1px solid var(--line);border-radius:8px;background:#f8fafc;font-size:12.5px">
+            <strong style="display:block;margin-bottom:6px">Tested Recovery Instructions &amp; Manual Steps</strong>
+            <div style="margin-bottom:8px">
+                Run: <code>{{ $recoveryContract['restore_command'] }}</code>
+            </div>
+            <ol style="margin:0;padding-left:18px;display:grid;gap:3px;color:var(--muted)">
+                @foreach($recoveryContract['manual_steps_required'] as $step)
+                    <li>{{ $step }}</li>
+                @endforeach
+            </ol>
         </div>
     </div>
 </section>

@@ -20,10 +20,12 @@
                         <td>{{ $i->due_at }}</td>
                         <td><span class="badge {{ $i->returned_at ? 'green' : 'amber' }}">{{ $i->returned_at ? 'Returned' : 'Issued' }}</span></td>
                         <td>
-                            @if(!$i->returned_at)
+                            @if(!$i->returned_at && auth()->user()->hasPermission('records.write'))
                                 <form method="post" action="{{ route('suite.library-issues.return', $i->id) }}">@csrf
                                     <button type="submit" class="button primary" style="min-height:28px;padding:3px 9px;font-size:11px">Return</button>
                                 </form>
+                            @elseif(!$i->returned_at)
+                                <span style="color:var(--muted);font-size:11px">Issued</span>
                             @else ✓ @endif
                         </td>
                     </tr>
@@ -34,6 +36,7 @@
         </div>
     </section>
 
+    @if(auth()->user()->hasPermission('records.write'))
     <section class="card" style="align-self:start">
         <header class="card-header"><div><h2>Issue Book</h2></div></header>
         <form method="post" action="{{ route('suite.library-issues.store') }}" class="card-body">
@@ -47,5 +50,6 @@
             <button type="submit" class="button btn-cyan" style="width:100%">Issue Book</button>
         </form>
     </section>
+    @endif
 </div>
 @endsection

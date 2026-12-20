@@ -278,7 +278,9 @@
                     3. Check the preview, then confirm. You can undo the whole import afterwards.
                 </div>
                 <div class="row-actions" style="gap:8px;margin-top:4px">
-                    <a href="{{ route('suite.import-hub') }}" class="button" style="background:#4f46e5;color:#fff"><x-erp-icon name="upload"/> Upload &amp; preview</a>
+                    @if(\App\Support\ImportUndoAuth::canAccessImportHub(auth()->user()))
+                        <a href="{{ route('suite.import-hub') }}" class="button" style="background:#4f46e5;color:#fff"><x-erp-icon name="upload"/> Upload &amp; preview</a>
+                    @endif
                     <a href="{{ route('erp.export', 'fees') }}" class="button secondary"><x-erp-icon name="download"/> Download blank sheet</a>
                 </div>
             </div>
@@ -339,7 +341,9 @@
                 <div>
                     <div style="font-size:13px;font-weight:700;margin-bottom:10px"><span class="badge" style="background:#0f172a;color:#fff;margin-right:4px">2</span> Upload it back</div>
                     <p style="margin:0 0 10px;font-size:12px;color:#64748b">Fill in <code>pay_amount</code>, <code>pay_date</code> and <code>pay_mode</code>, then preview and confirm via the Import Hub.</p>
-                    <a href="{{ route('suite.import-hub') }}" class="button" style="background:#4f46e5;color:#fff"><x-erp-icon name="upload"/> Upload &amp; preview</a>
+                    @if(\App\Support\ImportUndoAuth::canAccessImportHub(auth()->user()))
+                        <a href="{{ route('suite.import-hub') }}" class="button" style="background:#4f46e5;color:#fff"><x-erp-icon name="upload"/> Upload &amp; preview</a>
+                    @endif
                 </div>
             </div>
         </div>
@@ -353,7 +357,9 @@
         <div class="card-body" style="display:grid;gap:10px">
             <p style="margin:0;font-size:12.5px;color:#475569">Moving mid-year? Upload the receipt list your old software exports — admission number, amount, date and mode.</p>
             <div class="row-actions" style="gap:8px">
-                <a href="{{ route('suite.import-hub') }}" class="button" style="background:#4f46e5;color:#fff"><x-erp-icon name="upload"/> Upload &amp; preview</a>
+                @if(\App\Support\ImportUndoAuth::canAccessImportHub(auth()->user()))
+                    <a href="{{ route('suite.import-hub') }}" class="button" style="background:#4f46e5;color:#fff"><x-erp-icon name="upload"/> Upload &amp; preview</a>
+                @endif
                 <a href="{{ route('erp.export', 'fees') }}" class="button secondary"><x-erp-icon name="download"/> Example file</a>
             </div>
         </div>

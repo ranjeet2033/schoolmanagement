@@ -39,11 +39,12 @@
                             <td>{{ $r->graduation_year }}</td>
                             <td><span class="badge {{ $r->status === 'Checked In' ? 'green' : ($r->status === 'Waitlist' ? 'amber' : 'cyan') }}">{{ $r->status }}</span></td>
                             <td>
-                                @if($r->status !== 'Checked In')
+                                @if($r->status === 'Confirmed')
                                     <form method="post" action="{{ route('suite.reunions.checkin', $r->id) }}">@csrf
                                         <button type="submit" class="button primary" style="min-height:28px;padding:3px 9px;font-size:11px">Check In</button>
                                     </form>
-                                @else ✓ @endif
+                                @elseif($r->status === 'Checked In') ✓
+                                @else <span style="color:var(--muted);font-size:11px">Waitlisted</span> @endif
                             </td>
                         </tr>
                     @empty

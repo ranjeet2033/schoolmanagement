@@ -650,9 +650,17 @@
                                 </div>
                                 <div class="row-actions">
                                     <span class="badge gray">{{ count($assigned) }} permissions</span>
-                                    @if(!in_array($r->slug, $coreSlugs, true))
-                                        <form method="post" action="{{ route('platform.settings.roles.delete', $r->id) }}" onsubmit="return confirm('Delete custom role {{ $r->name }}?')">
+                                    @if($r->slug === 'super-admin')
+                                        <span class="badge amber">READ-ONLY</span>
+                                    @elseif(!$r->is_system && !in_array($r->slug, $coreSlugs, true))
+                                        <form method="post" action="{{ route('platform.settings.roles.delete', $r->id) }}" class="row-actions" style="gap:6px" onsubmit="return confirm('Delete custom role {{ $r->name }}?')">
                                             @csrf @method('DELETE')
+                                            <select name="reassign_role_id" style="min-height:28px;font-size:11.5px;padding:2px 6px;width:auto" title="Reassign users if in use">
+                                                <option value="">Reassign if in use...</option>
+                                                @foreach($roles->where('id', '!=', $r->id) as $rep)
+                                                    <option value="{{ $rep->id }}">{{ $rep->name }}</option>
+                                                @endforeach
+                                            </select>
                                             <button type="submit" class="danger-link" style="background:none;border:0;font-size:12px">Delete</button>
                                         </form>
                                     @endif
@@ -664,15 +672,17 @@
                                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px">
                                     <small style="color:var(--muted)">
                                         @if($r->slug === 'super-admin')
-                                            Super Admin has full global access across all platform &amp; school modules.
+                                            Owner (Super Admin) permissions are locked and read-only.
                                         @else
                                             Tick the modules and actions this role is allowed to access.
                                         @endif
                                     </small>
+                                    @if($r->slug !== 'super-admin')
                                     <div class="row-actions">
                                         <button type="button" class="button secondary" style="min-height:28px;padding:3px 10px;font-size:11.5px" onclick="document.querySelectorAll('#role-form-{{ $r->id }} input[type=checkbox]').forEach(c => c.checked = true)">Select All</button>
                                         <button type="button" class="button secondary" style="min-height:28px;padding:3px 10px;font-size:11.5px" onclick="document.querySelectorAll('#role-form-{{ $r->id }} input[type=checkbox]').forEach(c => c.checked = false)">Clear All</button>
                                     </div>
+                                    @endif
                                 </div>
                                 <div class="grid-3" style="gap:12px;margin-bottom:12px">
                                     @foreach($permissions as $groupName => $groupPerms)
@@ -681,7 +691,7 @@
                                             <div style="display:grid;gap:6px">
                                                 @foreach($groupPerms as $perm)
                                                     <label style="display:flex;align-items:center;gap:7px;font-size:12px;font-weight:550;cursor:pointer">
-                                                        <input type="checkbox" name="permissions[]" value="{{ $perm->id }}" @checked(in_array($perm->id, $assigned))>
+                                                        <input type="checkbox" name="permissions[]" value="{{ $perm->id }}" @checked(in_array($perm->id, $assigned)) @disabled($r->slug === 'super-admin')>
                                                         <span>{{ $perm->name }}</span>
                                                     </label>
                                                 @endforeach
@@ -689,9 +699,11 @@
                                         </div>
                                     @endforeach
                                 </div>
+                                @if($r->slug !== 'super-admin')
                                 <div style="text-align:right">
                                     <button type="submit" class="button btn-cyan">Save {{ $r->name }} Permissions</button>
                                 </div>
+                                @endif
                             </form>
                         </section>
                     @endforeach

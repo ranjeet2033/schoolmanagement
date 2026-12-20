@@ -5,7 +5,8 @@
     <div><h1>Undo Center</h1><p>Rollback settings changes and restore students from the Recycle Bin.</p></div>
 </div>
 
-<div class="grid-2">
+<div class="{{ ($canRollbackSettings && $canRestoreStudents) ? 'grid-2' : '' }}">
+    @if($canRollbackSettings)
     <section class="card">
         <header class="card-header"><div><h2>Settings Change History</h2></div></header>
         <div class="table-wrap">
@@ -32,7 +33,9 @@
             </tbody></table>
         </div>
     </section>
+    @endif
 
+    @if($canRestoreStudents)
     <section class="card">
         <header class="card-header"><div><h2>Student Recycle Bin</h2></div></header>
         <div class="table-wrap">
@@ -53,5 +56,6 @@
             </tbody></table>
         </div>
     </section>
+    @endif
 </div>
 @endsection
