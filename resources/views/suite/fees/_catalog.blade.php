@@ -1,4 +1,10 @@
 @if($tab === 'groups')
+    @php
+        $grpTotalBilled = (float) $feeTypesSummary->sum('total_amount');
+        $grpTotalPaid = (float) $feeTypesSummary->sum('paid_amount');
+        $grpTotalDue = (float) $feeTypesSummary->sum('due_amount');
+        $grpTotalDisc = (float) $feeTypesSummary->sum('discount_amount');
+    @endphp
     <div class="page-heading" style="margin-bottom:14px;align-items:center">
         <div><h2 style="margin:0;font-size:20px;font-weight:700;color:#0f172a">Fee Groups</h2></div>
         <div class="heading-actions" style="gap:8px">
@@ -11,16 +17,32 @@
         </div>
     </div>
 
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:12px;margin-bottom:16px">
+        <div class="card card-body" style="border-left:4px solid #4f46e5;padding:12px 16px">
+            <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--muted)">Fee Groups</div>
+            <div style="font-size:22px;font-weight:800;color:#4f46e5;margin-top:2px">{{ number_format($feeTypesSummary->count()) }}</div>
+        </div>
+        <div class="card card-body" style="border-left:4px solid #0891b2;padding:12px 16px">
+            <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--muted)">Total Billed</div>
+            <div style="font-size:22px;font-weight:800;color:#0891b2;margin-top:2px">₹{{ number_format($grpTotalBilled, 2) }}</div>
+        </div>
+        <div class="card card-body" style="border-left:4px solid #16a34a;padding:12px 16px">
+            <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--muted)">Collected</div>
+            <div style="font-size:22px;font-weight:800;color:#16a34a;margin-top:2px">₹{{ number_format($grpTotalPaid, 2) }}</div>
+        </div>
+        <div class="card card-body" style="border-left:4px solid #dc2626;padding:12px 16px">
+            <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--muted)">Pending</div>
+            <div style="font-size:22px;font-weight:800;color:#dc2626;margin-top:2px">₹{{ number_format($grpTotalDue, 2) }}</div>
+        </div>
+    </div>
+
     <section class="card">
         <header class="card-header" style="min-height:50px">
             <div style="display:flex;align-items:center;gap:8px">
                 <x-erp-icon name="fees"/>
                 <h2 style="margin:0;font-size:15px">Fee Groups</h2>
             </div>
-            <div class="row-actions" style="gap:4px">
-                <span class="page-pill active" style="background:#eef2ff;color:#4f46e5;border-color:#c7d2fe"><x-erp-icon name="list"/></span>
-                <span class="page-pill"><x-erp-icon name="grid"/></span>
-            </div>
+            <span class="badge" style="background:#eef2ff;color:#4f46e5">{{ number_format($feeTypesSummary->count()) }} groups</span>
         </header>
 
         <x-erp-datatable-toolbar table-id="fee-groups-table" placeholder="Search fee groups..." />
@@ -33,28 +55,32 @@
                         <th>NAME</th>
                         <th>FEE TYPES &amp; DETAILS</th>
                         <th style="text-align:right">TOTAL AMOUNT (₹)</th>
-                        <th style="text-align:right;width:130px">ACTIONS</th>
+                        <th style="text-align:right;width:150px">ACTIONS</th>
                     </tr>
                 </thead>
                 <tbody>
                     @forelse($feeTypesSummary as $idx => $ft)
-                        @php $perStudentAmt = $ft->item_count > 0 ? ($ft->total_amount / $ft->item_count) : $ft->total_amount; @endphp
+                        @php
+                            $perStudentAmt = $ft->item_count > 0 ? ($ft->total_amount / $ft->item_count) : $ft->total_amount;
+                            $discAmt = (float) ($ft->discount_amount ?? 0);
+                        @endphp
                         <tr>
                             <td style="color:#64748b">{{ $idx + 1 }}</td>
                             <td><strong style="color:#0f172a">{{ $ft->name }}</strong></td>
                             <td>
                                 <div style="font-size:12.5px;color:#1e293b">
-                                    <strong>{{ $ft->name }}:</strong> ₹{{ number_format($perStudentAmt, 2) }}
+                                    <strong>{{ $ft->name }}:</strong> ₹{{ number_format($perStudentAmt, 2) }} <span style="color:#64748b;font-size:11px">(avg)</span>
                                 </div>
                                 <div style="font-size:11px;color:#64748b;margin-top:2px">
-                                    Assigned: {{ $ft->item_count }} student(s) | Collected: ₹{{ number_format($ft->paid_amount, 2) }} | Pending: ₹{{ number_format($ft->due_amount, 2) }}
+                                    Assigned: {{ $ft->item_count }} item(s) | Collected: <span style="color:#16a34a;font-weight:600">₹{{ number_format((float) $ft->paid_amount, 2) }}</span> | Pending: <span style="color:#dc2626;font-weight:600">₹{{ number_format((float) $ft->due_amount, 2) }}</span>@if($discAmt > 0) | Disc: <span style="color:#0891b2">₹{{ number_format($discAmt, 2) }}</span>@endif
                                 </div>
                             </td>
-                            <td style="text-align:right;font-weight:700;color:#0f172a">₹{{ number_format($ft->total_amount, 2) }}</td>
+                            <td style="text-align:right;font-weight:700;color:#0f172a">₹{{ number_format((float) $ft->total_amount, 2) }}</td>
                             <td style="text-align:right">
                                 <div class="row-actions" style="justify-content:flex-end;gap:4px">
                                     <a href="{{ route('suite.fees.workspace', ['tab' => 'assign']) }}" title="Assign to Students" style="display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:5px;color:#475569;text-decoration:none"><x-erp-icon name="users"/></a>
                                     <a href="{{ route('suite.fees.workspace', ['tab' => 'carry-forward', 'fee_group' => $ft->name]) }}" title="Bulk Entry / Carry Forward" style="display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:5px;color:#475569;text-decoration:none"><x-erp-icon name="receipt"/></a>
+                                    <a href="{{ route('suite.fees.workspace', ['tab' => 'due', 'q' => $ft->name]) }}" title="Search Dues" style="display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:5px;color:#d97706;text-decoration:none"><x-erp-icon name="warning"/></a>
                                     <a href="{{ route('suite.fees.workspace', ['tab' => 'transactions', 'q' => $ft->name]) }}" title="View Transactions" style="display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:5px;color:#4f46e5;text-decoration:none"><x-erp-icon name="eye"/></a>
                                 </div>
                             </td>
@@ -82,11 +108,13 @@
     </div>
 
 @elseif($tab === 'discounts')
-    <div style="display:flex;justify-content:flex-end;margin-bottom:12px">
-        <button type="button" class="button" style="background:#4f46e5;color:#fff" onclick="document.getElementById('add-discount-modal').classList.add('open')">
-            + Add New Discount
-        </button>
-    </div>
+    @if(auth()->user()->hasPermission('records.write'))
+        <div style="display:flex;justify-content:flex-end;margin-bottom:12px">
+            <button type="button" class="button" style="background:#4f46e5;color:#fff" onclick="document.getElementById('add-discount-modal').classList.add('open')">
+                + Add New Discount
+            </button>
+        </div>
+    @endif
 
     <div class="grid-sidebar" style="align-items:start">
         <section class="card">
@@ -95,10 +123,7 @@
                     <span style="font-weight:800;color:#4f46e5">%</span>
                     <h2 style="margin:0;font-size:15px">Fees Discounts</h2>
                 </div>
-                <div class="row-actions" style="gap:4px">
-                    <span class="page-pill active" style="background:#eef2ff;color:#4f46e5;border-color:#c7d2fe"><x-erp-icon name="list"/></span>
-                    <span class="page-pill"><x-erp-icon name="grid"/></span>
-                </div>
+                <span class="badge" style="background:#eef2ff;color:#4f46e5">{{ number_format($feeDiscounts->count()) }} rules</span>
             </header>
 
             <x-erp-datatable-toolbar table-id="fee-discounts-table" placeholder="Search discounts..." />
@@ -112,6 +137,7 @@
                             <th>CODE</th>
                             <th>TYPE</th>
                             <th>AMOUNT / PERCENTAGE</th>
+                            <th>APPLIED</th>
                             <th style="text-align:right">ACTIONS</th>
                         </tr>
                     </thead>
@@ -123,12 +149,33 @@
                                 <td><span class="badge gray">{{ $d->code }}</span></td>
                                 <td><span class="badge {{ $d->discount_type === 'Fixed' ? 'green' : 'cyan' }}">{{ $d->discount_type }}</span></td>
                                 <td>{{ $d->discount_type === 'Percentage' ? rtrim(rtrim(number_format((float) $d->value, 2), '0'), '.') . '%' : '₹' . number_format((float) $d->value, 2) }}</td>
-                                <td style="text-align:right">
-                                    <a href="{{ route('suite.fees.workspace', ['tab' => 'collect', 'discount_id' => $d->id]) }}" class="text-link" style="font-size:12px">Apply →</a>
+                                <td style="font-size:12px;color:#475569">
+                                    {{ (int) ($d->usage_count ?? 0) }} item(s)
+                                    @if(($d->total_saved ?? 0) > 0)
+                                        <small style="display:block;color:#16a34a;font-size:10.5px">₹{{ number_format((float) $d->total_saved, 2) }} saved</small>
+                                    @endif
+                                </td>
+                                <td style="text-align:right;white-space:nowrap">
+                                    @if(auth()->user()->hasPermission('records.write'))
+                                        <div class="row-actions" style="justify-content:flex-end;gap:6px;align-items:center">
+                                            <a href="{{ route('suite.fees.workspace', ['tab' => 'collect', 'discount_id' => $d->id]) }}" class="text-link" style="font-size:12px;margin-right:4px">Apply →</a>
+                                            <button type="button" title="Edit Discount" class="icon-button" style="width:28px;height:28px" onclick="openEditDiscountModal({{ (int) $d->id }}, @js($d->name), @js($d->code), @js($d->discount_type), {{ (float) $d->value }})">
+                                                <x-erp-icon name="edit"/>
+                                            </button>
+                                            <form method="post" action="{{ route('suite.fees.discounts.delete', $d->id) }}" style="display:inline" onsubmit="return confirm('Remove discount rule {{ addslashes($d->name) }}?')">
+                                                @csrf
+                                                <button type="submit" title="Delete Discount" class="icon-button" style="width:28px;height:28px;color:#dc2626">
+                                                    <x-erp-icon name="trash"/>
+                                                </button>
+                                            </form>
+                                        </div>
+                                    @else
+                                        <span style="color:var(--muted);font-size:11.5px">Read-only</span>
+                                    @endif
                                 </td>
                             </tr>
                         @empty
-                            <tr><td colspan="6" class="empty">No fee discount rules configured for this school yet. Click <strong>+ Add New Discount</strong> to create one.</td></tr>
+                            <tr><td colspan="7" class="empty">No fee discount rules configured for this school yet. Click <strong>+ Add New Discount</strong> to create one.</td></tr>
                         @endforelse
                     </tbody>
                 </table>
@@ -144,7 +191,7 @@
             </header>
             <div class="card-body" style="font-size:12.5px;color:#475569;line-height:1.6;display:grid;gap:10px">
                 <div>• <strong>Create the rule</strong> — define the discount here, e.g. a "Sibling Discount" of 10% or a "Staff Concession" of ₹500 fixed.</div>
-                <div>• <strong>Assign it</strong> — go to <strong>Collect Fees</strong> and apply this discount to specific students.</div>
+                <div>• <strong>Assign it</strong> — click <strong>Apply →</strong> or go to <strong>Collect Fees</strong> to apply this discount to a student's pending fees.</div>
                 <div>• <strong>Auto calculation</strong> — when you collect fees, the system deducts it from the total bill automatically.</div>
                 <div style="background:#fefce8;border:1px solid #fde68a;color:#854d0e;padding:10px 12px;border-radius:8px;font-size:12px">
                     <strong>⚠ Percentage (%)</strong> discounts scale with the total fee, while <strong>Fixed</strong> discounts deduct an exact flat amount regardless of fee size.
@@ -153,30 +200,68 @@
         </aside>
     </div>
 
-    <div id="add-discount-modal" class="modal-backdrop">
-        <div class="modal-panel" style="max-width:480px">
-            <header class="modal-header">
-                <h3>Add Fee Discount Rule</h3>
-                <button type="button" class="icon-button" onclick="this.closest('.modal-backdrop').classList.remove('open')">✕</button>
-            </header>
-            <form method="post" action="{{ route('suite.fees.discounts.store') }}" class="modal-body" style="display:grid;gap:12px;font-size:13px;color:#334155">
-                @csrf
-                @if($school)<input type="hidden" name="school_id" value="{{ $school->id }}">@endif
-                <label>Discount Name *<input type="text" name="name" required placeholder="e.g. Sibling Concession"></label>
-                <div class="form-grid" style="grid-template-columns:1fr 1fr">
-                    <label>Code *<input type="text" name="code" required placeholder="e.g. SIBLING-10"></label>
-                    <label>Type *
-                        <select name="discount_type" required>
-                            <option value="Percentage">Percentage (%)</option>
-                            <option value="Fixed">Fixed (₹)</option>
-                        </select>
-                    </label>
-                </div>
-                <label>Amount / Percentage *<input type="number" step="0.01" min="0.01" name="value" required placeholder="e.g. 10 or 500"></label>
-                <button type="submit" class="button" style="background:#4f46e5;color:#fff;justify-content:center">Save Discount Rule</button>
-            </form>
+    @if(auth()->user()->hasPermission('records.write'))
+        <div id="add-discount-modal" class="modal-backdrop">
+            <div class="modal-panel" style="max-width:480px">
+                <header class="modal-header">
+                    <h3>Add Fee Discount Rule</h3>
+                    <button type="button" class="icon-button" onclick="this.closest('.modal-backdrop').classList.remove('open')">✕</button>
+                </header>
+                <form method="post" action="{{ route('suite.fees.discounts.store') }}" class="modal-body" style="display:grid;gap:12px;font-size:13px;color:#334155">
+                    @csrf
+                    @if($school)<input type="hidden" name="school_id" value="{{ $school->id }}">@endif
+                    <label>Discount Name *<input type="text" name="name" required placeholder="e.g. Sibling Concession"></label>
+                    <div class="form-grid" style="grid-template-columns:1fr 1fr">
+                        <label>Code *<input type="text" name="code" required placeholder="e.g. SIBLING-10"></label>
+                        <label>Type *
+                            <select name="discount_type" required>
+                                <option value="Percentage">Percentage (%)</option>
+                                <option value="Fixed">Fixed (₹)</option>
+                            </select>
+                        </label>
+                    </div>
+                    <label>Amount / Percentage *<input type="number" step="0.01" min="0.01" name="value" required placeholder="e.g. 10 or 500"></label>
+                    <button type="submit" class="button" style="background:#4f46e5;color:#fff;justify-content:center">Save Discount Rule</button>
+                </form>
+            </div>
         </div>
-    </div>
+
+        <div id="edit-discount-modal" class="modal-backdrop">
+            <div class="modal-panel" style="max-width:480px">
+                <header class="modal-header">
+                    <h3>Edit Fee Discount Rule</h3>
+                    <button type="button" class="icon-button" onclick="this.closest('.modal-backdrop').classList.remove('open')">✕</button>
+                </header>
+                <form id="edit-discount-form" method="post" action="" class="modal-body" style="display:grid;gap:12px;font-size:13px;color:#334155">
+                    @csrf
+                    <label>Discount Name *<input type="text" name="name" id="edit-disc-name" required></label>
+                    <div class="form-grid" style="grid-template-columns:1fr 1fr">
+                        <label>Code *<input type="text" name="code" id="edit-disc-code" required></label>
+                        <label>Type *
+                            <select name="discount_type" id="edit-disc-type" required>
+                                <option value="Percentage">Percentage (%)</option>
+                                <option value="Fixed">Fixed (₹)</option>
+                            </select>
+                        </label>
+                    </div>
+                    <label>Amount / Percentage *<input type="number" step="0.01" min="0.01" name="value" id="edit-disc-value" required></label>
+                    <button type="submit" class="button" style="background:#4f46e5;color:#fff;justify-content:center">Update Discount Rule</button>
+                </form>
+            </div>
+        </div>
+        <script>
+            window.openEditDiscountModal = function (id, name, code, type, value) {
+                var form = document.getElementById('edit-discount-form');
+                if (!form) return;
+                form.action = @json(url('/suite/fees/discounts')) + '/' + id + '/update';
+                document.getElementById('edit-disc-name').value = name;
+                document.getElementById('edit-disc-code').value = code;
+                document.getElementById('edit-disc-type').value = type;
+                document.getElementById('edit-disc-value').value = value;
+                document.getElementById('edit-discount-modal').classList.add('open');
+            };
+        </script>
+    @endif
 
 @elseif($tab === 'types')
     <div class="page-heading" style="margin-bottom:14px;align-items:center">

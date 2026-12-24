@@ -138,6 +138,12 @@ class FeeDiscountsApplyAcceptanceTest extends TestCase
             ->assertSee('900.00')
             ->assertSee('100.00');
 
+        // Search Due Fees tab also reflects the ₹100.00 discount and ₹900.00 due
+        $this->get(route('suite.fees.workspace', ['tab' => 'due']))
+            ->assertOk()
+            ->assertSee('100.00')
+            ->assertSee('900.00');
+
         // Collect -> ₹900 paid & receipt shows ₹900.00
         $this->post(route('suite.fees.collect'), [
             'student_id' => $this->studentA,

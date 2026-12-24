@@ -1150,25 +1150,36 @@ class ExtendedSuiteController extends Controller
 
         $netPaySql = \App\Support\FeeDiscountHelper::netPayableSql('fees');
         $collectedSql = \App\Support\FeeDiscountHelper::collectedSql('fees');
+        $schoolTz = ($school && isset($school->timezone) && in_array($school->timezone, timezone_identifiers_list(), true))
+            ? $school->timezone
+            : 'Asia/Kolkata';
+        $schoolNow = now($schoolTz);
 
-        $baseFees = $scopeFees(DB::table('fees')->when($sid, fn ($qr) => $qr->where('fees.school_id', $sid)));
-        $totalAssigned = (float) (clone $baseFees)->sum('amount');
-        $totalCollected = (float) (clone $baseFees)->where('status', 'Paid')->selectRaw("COALESCE(SUM({$collectedSql}), 0) as total")->value('total');
-        $totalDue = (float) (clone $baseFees)->where('status', 'Pending')->selectRaw("COALESCE(SUM({$netPaySql}), 0) as total")->value('total');
-        $today = now('Asia/Kolkata')->toDateString();
-        $collectedToday = (float) (clone $baseFees)->where('status', 'Paid')->whereNotNull('paid_at')->whereDate('paid_at', $today)->selectRaw("COALESCE(SUM({$collectedSql}), 0) as total")->value('total');
+        $baseFees = $scopeFees(
+            DB::table('fees')
+                ->join('students', 'students.id', '=', 'fees.student_id')
+                ->whereNull('students.deleted_at')
+                ->when($sid, fn ($qr) => $qr->where('fees.school_id', $sid))
+        );
+        $totalAssigned = (float) (clone $baseFees)->selectRaw("COALESCE(SUM(CASE WHEN fees.status = 'Paid' THEN {$collectedSql} ELSE {$netPaySql} END), 0) as total")->value('total');
+        $totalCollected = (float) (clone $baseFees)->where('fees.status', 'Paid')->selectRaw("COALESCE(SUM({$collectedSql}), 0) as total")->value('total');
+        $totalDue = (float) (clone $baseFees)->where('fees.status', 'Pending')->selectRaw("COALESCE(SUM({$netPaySql}), 0) as total")->value('total');
+        $defaultersCount = (int) (clone $baseFees)->where('fees.status', 'Pending')->distinct()->count('fees.student_id');
+        $today = $schoolNow->toDateString();
+        $collectedToday = (float) (clone $baseFees)->where('fees.status', 'Paid')->whereNotNull('fees.paid_at')->whereDate('fees.paid_at', $today)->selectRaw("COALESCE(SUM({$collectedSql}), 0) as total")->value('total');
         $collectionPct = $totalAssigned > 0 ? round(($totalCollected / $totalAssigned) * 100, 1) : 0;
 
         $trendSeries = [];
         for ($i = 14; $i >= 0; $i--) {
-            $d = now('Asia/Kolkata')->subDays($i);
-            $amt = (float) (clone $baseFees)->where('status', 'Paid')->whereNotNull('paid_at')->whereDate('paid_at', $d->toDateString())->selectRaw("COALESCE(SUM({$collectedSql}), 0) as total")->value('total');
+            $d = $schoolNow->copy()->subDays($i);
+            $amt = (float) (clone $baseFees)->where('fees.status', 'Paid')->whereNotNull('fees.paid_at')->whereDate('fees.paid_at', $d->toDateString())->selectRaw("COALESCE(SUM({$collectedSql}), 0) as total")->value('total');
             $trendSeries[] = ['label' => $d->format('d M'), 'value' => $amt];
         }
 
         $topDefaulters = $scopeFees(DB::table('fees')
             ->join('students', 'students.id', '=', 'fees.student_id')
             ->leftJoin('classes', 'classes.id', '=', 'students.class_id')
+            ->whereNull('students.deleted_at')
             ->when($sid, fn ($qr) => $qr->where('fees.school_id', $sid)))
             ->where('fees.status', 'Pending')
             ->selectRaw("students.id as student_id, students.name as student_name, students.admission, classes.name as class_name, MIN(fees.day) as earliest_due, SUM({$netPaySql}) as due_total, COUNT(fees.id) as due_count")
@@ -1180,6 +1191,7 @@ class ExtendedSuiteController extends Controller
         $classBreakdown = $scopeFees(DB::table('fees')
             ->join('students', 'students.id', '=', 'fees.student_id')
             ->leftJoin('classes', 'classes.id', '=', 'students.class_id')
+            ->whereNull('students.deleted_at')
             ->when($sid, fn ($qr) => $qr->where('fees.school_id', $sid)))
             ->selectRaw("COALESCE(classes.name, 'Unassigned') as class_name, SUM(CASE WHEN fees.status = 'Paid' THEN {$collectedSql} ELSE 0 END) as paid_total, SUM(CASE WHEN fees.status = 'Pending' THEN {$netPaySql} ELSE 0 END) as due_total")
             ->groupBy('classes.name')
@@ -1187,9 +1199,11 @@ class ExtendedSuiteController extends Controller
 
         $recentTx = $scopeFees(DB::table('fees')
             ->join('students', 'students.id', '=', 'fees.student_id')
+            ->whereNull('students.deleted_at')
             ->when($sid, fn ($qr) => $qr->where('fees.school_id', $sid)))
             ->where('fees.status', 'Paid')
             ->select('fees.*', 'students.name as student_name', 'students.admission')
+            ->orderByDesc('fees.paid_at')
             ->orderByDesc('fees.id')
             ->limit(8)
             ->get();
@@ -1208,6 +1222,7 @@ class ExtendedSuiteController extends Controller
         $studentsWithDueQuery = $scopeFees(DB::table('fees')
             ->join('students', 'students.id', '=', 'fees.student_id')
             ->leftJoin('classes', 'classes.id', '=', 'students.class_id')
+            ->whereNull('students.deleted_at')
             ->when($sid, fn ($qr) => $qr->where('fees.school_id', $sid)))
             ->where('fees.status', 'Pending')
             ->when($dueFilter === 'overdue', fn ($qr) => $qr->whereDate('fees.day', '<', $today))
@@ -1217,7 +1232,7 @@ class ExtendedSuiteController extends Controller
             ->when($tab === 'due-history' && $historyYear > 0, fn ($qr) => $qr->whereYear('fees.day', $historyYear))
             ->when($classFilter > 0, fn ($qr) => $qr->where('students.class_id', $classFilter))
             ->when($q !== '', fn ($qr) => $qr->where(fn ($sub) => $sub->whereLike('students.name', "%{$q}%")->orWhereLike('students.admission', "%{$q}%")))
-            ->selectRaw('students.id as student_id, students.name as student_name, students.admission, students.guardian, students.phone, classes.name as class_name, COUNT(fees.id) as fee_groups_count, MIN(fees.day) as min_due, MAX(fees.day) as max_due, SUM(fees.amount) as due_total')
+            ->selectRaw("students.id as student_id, students.name as student_name, students.admission, students.guardian, students.phone, classes.name as class_name, COUNT(fees.id) as fee_groups_count, MIN(fees.day) as min_due, MAX(fees.day) as max_due, SUM({$netPaySql}) as due_total")
             ->groupBy('students.id', 'students.name', 'students.admission', 'students.guardian', 'students.phone', 'classes.name')
             ->orderByDesc('due_total');
         $studentsWithDue = $studentsWithDueQuery->get();
@@ -1225,22 +1240,26 @@ class ExtendedSuiteController extends Controller
         $dueStudentIds = $studentsWithDue->pluck('student_id')->all();
         $perStudentTotals = !empty($dueStudentIds)
             ? DB::table('fees')->whereIn('student_id', $dueStudentIds)
-                ->selectRaw("student_id, SUM(amount) as total_amt, SUM(CASE WHEN status = 'Paid' THEN amount ELSE 0 END) as paid_amt")
+                ->selectRaw("student_id, SUM(amount) as total_amt, SUM(COALESCE(discount_amount, 0)) as discount_amt, SUM(CASE WHEN status = 'Paid' THEN {$collectedSql} ELSE 0 END) as paid_amt")
                 ->groupBy('student_id')->get()->keyBy('student_id')
             : collect();
         foreach ($studentsWithDue as $st) {
             $t = $perStudentTotals->get($st->student_id);
             $st->total_amount = (float) ($t->total_amt ?? $st->due_total);
+            $st->discount_amount = (float) ($t->discount_amt ?? 0);
             $st->paid_amount = (float) ($t->paid_amt ?? 0);
         }
         $dueDemandTotal = (float) $studentsWithDue->sum('total_amount');
+        $dueDiscountTotal = (float) $studentsWithDue->sum('discount_amount');
         $duePaidSoFar = (float) $studentsWithDue->sum('paid_amount');
         $dueStillOutstanding = (float) $studentsWithDue->sum('due_total');
 
-        $feeTypesSummary = DB::table('fees')
-            ->when($sid, fn ($qr) => $qr->where('school_id', $sid))
-            ->selectRaw("name, COUNT(*) as item_count, SUM(amount) as total_amount, SUM(CASE WHEN status = 'Paid' THEN amount ELSE 0 END) as paid_amount, SUM(CASE WHEN status = 'Pending' THEN amount ELSE 0 END) as due_amount")
-            ->groupBy('name')
+        $feeTypesSummary = $scopeFees(DB::table('fees')
+            ->join('students', 'students.id', '=', 'fees.student_id')
+            ->whereNull('students.deleted_at')
+            ->when($sid, fn ($qr) => $qr->where('fees.school_id', $sid)))
+            ->selectRaw("fees.name, COUNT(*) as item_count, SUM(fees.amount) as total_amount, SUM(COALESCE(fees.discount_amount, 0)) as discount_amount, SUM(CASE WHEN fees.status = 'Paid' THEN {$collectedSql} ELSE 0 END) as paid_amount, SUM(CASE WHEN fees.status = 'Pending' THEN {$netPaySql} ELSE 0 END) as due_amount")
+            ->groupBy('fees.name')
             ->orderByDesc('total_amount')
             ->get();
 
@@ -1252,34 +1271,64 @@ class ExtendedSuiteController extends Controller
             ->limit(25)
             ->get();
 
+        $challanStats = [
+            'pending' => (int) (clone $baseFees)->where('fees.status', 'Pending')->count(),
+            'paid' => (int) (clone $baseFees)->where('fees.status', 'Paid')->count(),
+            'overdue' => (int) (clone $baseFees)->where('fees.status', 'Pending')->whereDate('fees.day', '<', $today)->count(),
+            'total' => (int) (clone $baseFees)->count(),
+        ];
+
         $perPage = $request->integer('per_page', 20);
         if (!in_array($perPage, [10, 20, 25, 50, 100], true)) {
             $perPage = 20;
         }
-        $allFees = $scopeFees(DB::table('fees')
+        $allFeesBase = $scopeFees(DB::table('fees')
             ->join('students', 'students.id', '=', 'fees.student_id')
             ->leftJoin('classes', 'classes.id', '=', 'students.class_id')
+            ->whereNull('students.deleted_at')
             ->when($sid, fn ($qr) => $qr->where('fees.school_id', $sid)))
             ->when($tab === 'due', fn ($qr) => $qr->where('fees.status', 'Pending'))
-            ->when($request->filled('from'), fn ($qr) => $qr->whereDate('fees.day', '>=', $request->query('from')))
-            ->when($request->filled('to'), fn ($qr) => $qr->whereDate('fees.day', '<=', $request->query('to')))
+            ->when($request->filled('from'), fn ($qr) => $tab === 'transactions'
+                ? $qr->whereRaw('DATE(COALESCE(fees.paid_at, fees.day)) >= ?', [$request->query('from')])
+                : $qr->whereDate('fees.day', '>=', $request->query('from')))
+            ->when($request->filled('to'), fn ($qr) => $tab === 'transactions'
+                ? $qr->whereRaw('DATE(COALESCE(fees.paid_at, fees.day)) <= ?', [$request->query('to')])
+                : $qr->whereDate('fees.day', '<=', $request->query('to')))
             ->when($request->filled('status_filter') && $request->query('status_filter') !== 'all', fn ($qr) => $qr->where('fees.status', $request->query('status_filter')))
             ->when($classFilter > 0, fn ($qr) => $qr->where('students.class_id', $classFilter))
-            ->when($q !== '', fn ($qr) => $qr->where(fn ($sub) => $sub->whereLike('students.name', "%{$q}%")->orWhereLike('students.admission', "%{$q}%")->orWhereLike('fees.name', "%{$q}%")))
+            ->when($q !== '', fn ($qr) => $qr->where(fn ($sub) => $sub->whereLike('students.name', "%{$q}%")->orWhereLike('students.admission', "%{$q}%")->orWhereLike('fees.name', "%{$q}%")));
+
+        $txStats = [
+            'count' => (int) (clone $allFeesBase)->count(),
+            'paid_count' => (int) (clone $allFeesBase)->where('fees.status', 'Paid')->count(),
+            'pending_count' => (int) (clone $allFeesBase)->where('fees.status', 'Pending')->count(),
+            'collected' => (float) ((clone $allFeesBase)->where('fees.status', 'Paid')->selectRaw("COALESCE(SUM({$collectedSql}), 0) as agg")->value('agg') ?? 0),
+            'pending' => (float) ((clone $allFeesBase)->where('fees.status', 'Pending')->selectRaw("COALESCE(SUM({$netPaySql}), 0) as agg")->value('agg') ?? 0),
+            'discounts' => (float) ((clone $allFeesBase)->selectRaw("COALESCE(SUM(COALESCE(fees.discount_amount, 0)), 0) as agg")->value('agg') ?? 0),
+        ];
+
+        $allFees = (clone $allFeesBase)
             ->select('fees.*', 'students.name as student_name', 'students.admission', 'students.phone', 'classes.name as class_name')
             ->orderByDesc('fees.id')
             ->paginate($perPage)
             ->withQueryString();
 
-        $assignClassId = $classFilter ?: ($classes->first()->id ?? null);
+        $assignClassId = $classes->contains('id', $classFilter) ? $classFilter : ($classes->first()->id ?? null);
         $assignFeeStatus = $request->query('fee_status', 'all');
         $assignStudentsAll = $assignClassId
-            ? DB::table('students')->where('class_id', $assignClassId)->when($sid, fn ($qr) => $qr->where('school_id', $sid))->whereNull('deleted_at')->orderBy('name')->get()
+            ? DB::table('students')
+                ->where('class_id', $assignClassId)
+                ->when($sid, fn ($qr) => $qr->where('school_id', $sid))
+                ->whereNull('deleted_at')
+                ->whereNotIn('status', ['Archived', 'Inactive'])
+                ->when(in_array($tab, ['assign', 'carry-forward'], true) && $q !== '', fn ($qr) => $qr->where(fn ($sub) => $sub->whereLike('name', "%{$q}%")->orWhereLike('admission', "%{$q}%")))
+                ->orderBy('name')
+                ->get()
             : collect();
         $assignAllIds = $assignStudentsAll->pluck('id')->all();
         $assignStats = !empty($assignAllIds)
             ? DB::table('fees')->whereIn('student_id', $assignAllIds)
-                ->selectRaw("student_id, COUNT(*) as items_count, SUM(amount) as billed, SUM(CASE WHEN status = 'Paid' THEN amount ELSE 0 END) as paid, SUM(CASE WHEN status = 'Pending' THEN amount ELSE 0 END) as due")
+                ->selectRaw("student_id, COUNT(*) as items_count, SUM(amount) as billed, SUM(CASE WHEN status = 'Paid' THEN {$collectedSql} ELSE 0 END) as paid, SUM(CASE WHEN status = 'Pending' THEN {$netPaySql} ELSE 0 END) as due")
                 ->groupBy('student_id')->get()->keyBy('student_id')
             : collect();
         $assignStudents = $assignStudentsAll->filter(function ($st) use ($assignFeeStatus, $assignStats) {
@@ -1317,6 +1366,7 @@ class ExtendedSuiteController extends Controller
         if ($request->integer('student_id') > 0) {
             $selectedStudent = DB::table('students')
                 ->leftJoin('classes', 'classes.id', '=', 'students.class_id')
+                ->whereNull('students.deleted_at')
                 ->where('students.id', $request->integer('student_id'))
                 ->when($sid, fn ($qr) => $qr->where('students.school_id', $sid))
                 ->select('students.*', 'classes.name as class_name')
@@ -1334,13 +1384,29 @@ class ExtendedSuiteController extends Controller
             ->where('status', 'Active')
             ->orderBy('name')
             ->get();
+        $discountIds = $feeDiscounts->pluck('id')->all();
+        $discountUsage = !empty($discountIds)
+            ? DB::table('fees')
+                ->join('students', 'students.id', '=', 'fees.student_id')
+                ->whereNull('students.deleted_at')
+                ->whereIn('fees.discount_id', $discountIds)
+                ->selectRaw('fees.discount_id, COUNT(*) as usage_count, COALESCE(SUM(fees.discount_amount), 0) as total_saved')
+                ->groupBy('fees.discount_id')
+                ->get()
+                ->keyBy('discount_id')
+            : collect();
+        foreach ($feeDiscounts as $fd) {
+            $u = $discountUsage->get($fd->id);
+            $fd->usage_count = (int) ($u->usage_count ?? 0);
+            $fd->total_saved = (float) ($u->total_saved ?? 0);
+        }
         $selectedDiscountId = $request->integer('discount_id');
 
         return view('suite.fees-workspace', compact(
-            'school', 'tab', 'totalAssigned', 'totalCollected', 'totalDue', 'collectedToday', 'collectionPct',
+            'school', 'tab', 'totalAssigned', 'totalCollected', 'totalDue', 'defaultersCount', 'collectedToday', 'collectionPct',
             'trendSeries', 'topDefaulters', 'classBreakdown', 'recentTx', 'classes', 'students',
-            'studentsWithDue', 'dueDemandTotal', 'duePaidSoFar', 'dueStillOutstanding',
-            'feeTypesSummary', 'lateFineRules', 'auditLogs', 'allFees', 'selectedStudent', 'studentFees',
+            'studentsWithDue', 'dueDemandTotal', 'dueDiscountTotal', 'duePaidSoFar', 'dueStillOutstanding',
+            'feeTypesSummary', 'lateFineRules', 'auditLogs', 'allFees', 'challanStats', 'txStats', 'selectedStudent', 'studentFees',
             'assignClassId', 'assignFeeStatus', 'assignStudents', 'assignStats', 'assignStudentFees', 'assignUnassignLogs', 'classSlipGroups', 'importBatches',
             'feeDiscounts', 'selectedDiscountId'
         ));
@@ -1366,10 +1432,20 @@ class ExtendedSuiteController extends Controller
             return back()->withErrors(['value' => 'Percentage discount cannot exceed 100%.']);
         }
 
+        $code = strtoupper(trim($data['code']));
+        $duplicateCode = DB::table('fee_discounts')
+            ->where('school_id', $schoolId)
+            ->where('code', $code)
+            ->where('status', 'Active')
+            ->exists();
+        if ($duplicateCode) {
+            return back()->withErrors(['code' => "Discount code '{$code}' already exists for this school."]);
+        }
+
         DB::table('fee_discounts')->insert([
             'school_id' => $schoolId,
-            'name' => $data['name'],
-            'code' => strtoupper(trim($data['code'])),
+            'name' => trim($data['name']),
+            'code' => $code,
             'discount_type' => $data['discount_type'],
             'value' => round((float) $data['value'], 2),
             'status' => 'Active',
@@ -1384,6 +1460,73 @@ class ExtendedSuiteController extends Controller
 
         return redirect()->route('suite.fees.workspace', ['tab' => 'discounts'])
             ->with('status', "Fee discount '{$data['name']}' created.");
+    }
+
+    public function feeDiscountUpdate(Request $request, int $id)
+    {
+        $discount = DB::table('fee_discounts')->where('status', 'Active')->find($id) ?? abort(404);
+        \App\Support\SchoolContext::enforce((int) $discount->school_id);
+
+        $data = $request->validate([
+            'name' => 'required|string|max:120',
+            'code' => 'required|string|max:40',
+            'discount_type' => 'required|in:Fixed,Percentage',
+            'value' => 'required|numeric|min:0.01',
+        ]);
+
+        if ($data['discount_type'] === 'Percentage' && (float) $data['value'] > 100) {
+            return back()->withErrors(['value' => 'Percentage discount cannot exceed 100%.']);
+        }
+
+        $code = strtoupper(trim($data['code']));
+        $duplicateCode = DB::table('fee_discounts')
+            ->where('school_id', $discount->school_id)
+            ->where('code', $code)
+            ->where('status', 'Active')
+            ->where('id', '!=', $id)
+            ->exists();
+        if ($duplicateCode) {
+            return back()->withErrors(['code' => "Discount code '{$code}' already exists for this school."]);
+        }
+
+        DB::table('fee_discounts')->where('id', $id)->update([
+            'name' => trim($data['name']),
+            'code' => $code,
+            'discount_type' => $data['discount_type'],
+            'value' => round((float) $data['value'], 2),
+            'updated_at' => now(),
+        ]);
+
+        \App\Support\ActivityLog::record(
+            "Updated fee discount '{$data['name']}' ({$data['discount_type']}: {$data['value']})",
+            (int) $discount->school_id
+        );
+
+        return redirect()->route('suite.fees.workspace', ['tab' => 'discounts'])
+            ->with('status', "Fee discount '{$data['name']}' updated.");
+    }
+
+    public function feeDiscountDelete(Request $request, int $id)
+    {
+        $discount = DB::table('fee_discounts')->find($id) ?? abort(404);
+        \App\Support\SchoolContext::enforce((int) $discount->school_id);
+
+        $isUsed = DB::table('fees')->where('discount_id', $id)->exists();
+        if ($isUsed) {
+            DB::table('fee_discounts')->where('id', $id)->update([
+                'status' => 'Inactive',
+                'updated_at' => now(),
+            ]);
+            $msg = "Fee discount '{$discount->name}' deactivated (existing fee records preserved).";
+        } else {
+            DB::table('fee_discounts')->where('id', $id)->delete();
+            $msg = "Fee discount '{$discount->name}' deleted.";
+        }
+
+        \App\Support\ActivityLog::record($msg, (int) $discount->school_id);
+
+        return redirect()->route('suite.fees.workspace', ['tab' => 'discounts'])
+            ->with('status', $msg);
     }
 
     public function feeDiscountApply(Request $request)
@@ -1696,12 +1839,16 @@ class ExtendedSuiteController extends Controller
             return ['retried' => false, 'count' => $count, 'batch_id' => $batchId];
         });
 
+        $redirectParams = !empty($data['student_id']) && empty($data['class_id'])
+            ? ['tab' => 'collect', 'student_id' => $data['student_id']]
+            : array_filter(['tab' => 'assign', 'class_id' => $data['class_id'] ?? null], fn ($v) => $v !== null);
+
         if ($outcome['retried']) {
-            return redirect()->route('suite.fees.workspace', ['tab' => 'collect'])
+            return redirect()->route('suite.fees.workspace', $redirectParams)
                 ->with('status', "Fee assignment batch #{$outcome['batch_id']} already processed (retry-safe, 0 duplicates).");
         }
 
-        return redirect()->route('suite.fees.workspace', ['tab' => 'collect'])
+        return redirect()->route('suite.fees.workspace', $redirectParams)
             ->with('status', "Assigned '{$data['name']}' (₹" . number_format((float) $data['amount'], 2) . ") to {$outcome['count']} student(s).");
     }
 
@@ -1820,39 +1967,108 @@ class ExtendedSuiteController extends Controller
         $data = $request->validate([
             'name' => 'required|string|max:150',
             'day' => 'required|date',
+            'class_id' => 'nullable|integer|exists:classes,id',
+            'idempotency_key' => 'nullable|string|max:80',
             'amounts' => 'required|array',
             'amounts.*' => 'nullable|numeric|min:0',
         ]);
-        $sid = $this->activeSchoolId();
-        $count = 0;
+
+        $entries = [];
         foreach ($data['amounts'] as $studentId => $amt) {
-            $val = (float) $amt;
-            if ($val <= 0) continue;
-            $st = DB::table('students')->where('id', (int) $studentId)->when($sid, fn ($qr) => $qr->where('school_id', $sid))->first();
-            if (!$st) continue;
-            DB::table('fees')->insert([
-                'school_id' => $st->school_id,
-                'student_id' => $st->id,
+            $val = round((float) $amt, 2);
+            if ($val > 0) {
+                $entries[(int) $studentId] = $val;
+            }
+        }
+
+        if (empty($entries)) {
+            return redirect()->route('suite.fees.workspace', [
+                'tab' => 'carry-forward',
+                'class_id' => $data['class_id'] ?? null,
+                'fee_group' => $data['name'],
+            ])->with('error', 'Enter a positive amount for at least one active student.');
+        }
+
+        $students = DB::table('students')
+            ->whereIn('id', array_keys($entries))
+            ->get()
+            ->keyBy('id');
+
+        if ($students->count() !== count($entries)) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'amounts' => 'One or more selected students could not be found.',
+            ]);
+        }
+
+        foreach ($students as $st) {
+            \App\Support\SchoolContext::enforce((int) $st->school_id);
+            if ($st->deleted_at !== null || in_array($st->status, ['Archived', 'Inactive'], true)) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'amounts' => "Cannot carry forward fees for archived or inactive student '{$st->name}'.",
+                ]);
+            }
+        }
+
+        if ($students->pluck('school_id')->unique()->count() > 1) {
+            abort(403, 'All carry-forward entries must belong to the same school.');
+        }
+
+        $schoolId = (int) $students->first()->school_id;
+        $batchKey = !empty($data['idempotency_key'])
+            ? 'cf:' . sha1($schoolId . '|' . trim((string) $data['idempotency_key']))
+            : 'cf:' . sha1($schoolId . '|' . trim($data['name']) . '|' . $data['day'] . '|' . json_encode($entries));
+
+        $outcome = DB::transaction(function () use ($data, $entries, $students, $schoolId, $batchKey) {
+            $existingBatch = DB::table('fee_assignment_batches')->where('batch_key', $batchKey)->first();
+            if ($existingBatch) {
+                return ['retried' => true, 'count' => 0, 'batch_id' => $existingBatch->id];
+            }
+
+            $batchId = DB::table('fee_assignment_batches')->insertGetId([
+                'school_id' => $schoolId,
+                'batch_key' => $batchKey,
                 'name' => $data['name'],
-                'amount' => $val,
-                'day' => $data['day'],
-                'status' => 'Pending',
+                'amount' => round((float) array_sum($entries), 2),
+                'due_date' => $data['day'],
+                'assigned_count' => count($entries),
+                'created_by' => Auth::user()->name,
                 'created_at' => now(),
                 'updated_at' => now(),
             ]);
-            $count++;
-        }
-        if ($count > 0 && isset($st)) {
+
+            foreach ($entries as $studentId => $val) {
+                $st = $students->get($studentId);
+                DB::table('fees')->insert([
+                    'school_id' => $st->school_id,
+                    'assignment_batch_id' => $batchId,
+                    'student_id' => $st->id,
+                    'name' => $data['name'],
+                    'amount' => $val,
+                    'net_amount' => $val,
+                    'day' => $data['day'],
+                    'status' => 'Pending',
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+            }
+
             \App\Support\ActivityLog::record(
-                "Bulk fee entry '{$data['name']}' saved for {$count} student(s)",
-                (int) $st->school_id
+                "Bulk fee entry '{$data['name']}' (Batch #{$batchId}) saved for " . count($entries) . " student(s)",
+                $schoolId
             );
-        }
+
+            return ['retried' => false, 'count' => count($entries), 'batch_id' => $batchId];
+        });
+
+        $msg = $outcome['retried']
+            ? "Carry-forward batch #{$outcome['batch_id']} already processed (retry-safe, 0 duplicates)."
+            : "Saved bulk fee '{$data['name']}' for {$outcome['count']} student(s).";
+
         return redirect()->route('suite.fees.workspace', [
             'tab' => 'carry-forward',
-            'class_id' => $request->input('class_id'),
+            'class_id' => $data['class_id'] ?? null,
             'fee_group' => $data['name'],
-        ])->with('status', "Saved bulk fee '{$data['name']}' for {$count} student(s).");
+        ])->with('status', $msg);
     }
 
     // ─── STUDENT PROFILE ──────────────────────────────────────────────────────

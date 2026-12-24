@@ -1943,8 +1943,10 @@ class PlatformController extends Controller
 
     public function reportSchoolsUsage(Request $request)
     {
+        $sid = \App\Support\SchoolContext::resolve(Auth::user());
         $query = DB::table('schools')
             ->leftJoin('plans', 'plans.id', '=', 'schools.plan_id')
+            ->when($sid, fn ($q) => $q->where('schools.id', $sid))
             ->select('schools.*', 'plans.name as plan_name');
 
         if ($request->filled('status')) $query->where('schools.status', $request->query('status'));
@@ -1960,7 +1962,7 @@ class PlatformController extends Controller
 
         $collectedExpr = \App\Support\InvoiceBilling::collectedSql('invoices');
         $rows = $query->orderBy('schools.id')->get()->map(function ($s) use ($collectedExpr) {
-            $s->students_count = DB::table('students')->where('school_id', $s->id)->count();
+            $s->students_count = DB::table('students')->where('school_id', $s->id)->whereNull('deleted_at')->count();
             $s->staff_count = DB::table('staff')->where('school_id', $s->id)->count();
             $s->classes_count = DB::table('classes')->where('school_id', $s->id)->count();
             $s->ltv_revenue = (float) DB::table('invoices')->where('school_id', $s->id)->whereIn('status', ['Paid', 'Partial'])->selectRaw("COALESCE(SUM({$collectedExpr}), 0) as total")->value('total');
@@ -1971,22 +1973,45 @@ class PlatformController extends Controller
         return view('platform.reports.schools-usage', compact('rows', 'plans'));
     }
 
-    public function reportFeeCollections()
+    public function reportFeeCollections(Request $request)
     {
         $user = Auth::user();
         $sid = \App\Support\SchoolContext::resolve($user);
         if (!$user?->hasPermission('module.fees')) {
             abort(403, 'You do not have permission to view fee collections.');
         }
-        $collections = DB::table('fees')
+
+        $baseQuery = DB::table('fees')
             ->join('students', 'students.id', '=', 'fees.student_id')
             ->join('schools', 'schools.id', '=', 'fees.school_id')
-            ->when($sid, fn ($q) => $q->where('fees.school_id', $sid))
+            ->whereNull('students.deleted_at')
+            ->when($sid, fn ($q) => $q->where('fees.school_id', $sid));
+
+        if (!$sid && $request->filled('school_id')) {
+            $baseQuery->where('fees.school_id', $request->integer('school_id'));
+        }
+        if ($request->filled('status')) {
+            $baseQuery->where('fees.status', $request->query('status'));
+        }
+        if ($q = trim((string) $request->query('q', ''))) {
+            $baseQuery->where(fn ($sub) => $sub->whereLike('students.name', "%{$q}%")
+                ->orWhereLike('students.admission', "%{$q}%")
+                ->orWhereLike('fees.name', "%{$q}%"));
+        }
+
+        $collectedSql = \App\Support\FeeDiscountHelper::collectedSql('fees');
+        $netPaySql = \App\Support\FeeDiscountHelper::netPayableSql('fees');
+        $totalCollected = (float) (clone $baseQuery)->where('fees.status', 'Paid')->selectRaw("COALESCE(SUM({$collectedSql}), 0) as total")->value('total');
+        $totalPending = (float) (clone $baseQuery)->where('fees.status', 'Pending')->selectRaw("COALESCE(SUM({$netPaySql}), 0) as total")->value('total');
+
+        $collections = (clone $baseQuery)
             ->select('fees.*', 'students.name as student_name', 'students.admission', 'schools.name as school_name')
             ->latest('fees.id')
-            ->limit(100)
-            ->get();
-        return view('platform.reports.fee-collections', compact('collections'));
+            ->paginate(25)
+            ->withQueryString();
+
+        $schools = DB::table('schools')->when($sid, fn ($q) => $q->where('id', $sid))->orderBy('name')->get();
+        return view('platform.reports.fee-collections', compact('collections', 'schools', 'totalCollected', 'totalPending'));
     }
 
     public function reportIncomeExpense(Request $request)
@@ -1997,6 +2022,11 @@ class PlatformController extends Controller
             abort(403, 'You do not have permission to view income & expense reports.');
         }
 
+        $start = trim((string) $request->query('start', ''));
+        $end = trim((string) $request->query('end', ''));
+        $start = preg_match('/^\d{4}-\d{2}-\d{2}$/', $start) ? $start : '';
+        $end = preg_match('/^\d{4}-\d{2}-\d{2}$/', $end) ? $end : '';
+
         $schoolsQuery = DB::table('schools')->when($sid, fn ($q) => $q->where('id', $sid))->orderBy('name');
         if (!$sid && $request->filled('school_id')) {
             $schoolsQuery->where('id', $request->integer('school_id'));
@@ -2004,25 +2034,66 @@ class PlatformController extends Controller
 
         $collectedSql = \App\Support\FeeDiscountHelper::collectedSql('fees');
         $netPaySql = \App\Support\FeeDiscountHelper::netPayableSql('fees');
-        $summaryRows = $schoolsQuery->get()->map(function ($s) use ($request, $collectedSql, $netPaySql) {
-            $paid = DB::table('fees')->where('school_id', $s->id)->where('status', 'Paid');
-            $pend = DB::table('fees')->where('school_id', $s->id)->where('status', 'Pending');
-            if ($request->filled('start')) {
-                $paid->whereDate('day', '>=', $request->query('start'));
-                $pend->whereDate('day', '>=', $request->query('start'));
+        $summaryRows = $schoolsQuery->get()->map(function ($s) use ($start, $end, $collectedSql, $netPaySql) {
+            $paid = DB::table('fees')
+                ->join('students', 'students.id', '=', 'fees.student_id')
+                ->whereNull('students.deleted_at')
+                ->where('fees.school_id', $s->id)
+                ->where('fees.status', 'Paid');
+            $pend = DB::table('fees')
+                ->join('students', 'students.id', '=', 'fees.student_id')
+                ->whereNull('students.deleted_at')
+                ->where('fees.school_id', $s->id)
+                ->where('fees.status', 'Pending');
+
+            $ledgerIn = DB::table('accounts_ledger')->where('school_id', $s->id)->where('entry_type', 'Income');
+            $ledgerOut = DB::table('accounts_ledger')->where('school_id', $s->id)->where('entry_type', 'Expense');
+
+            if ($start !== '') {
+                $paid->whereDate('fees.day', '>=', $start);
+                $pend->whereDate('fees.day', '>=', $start);
+                $ledgerIn->whereDate('entry_date', '>=', $start);
+                $ledgerOut->whereDate('entry_date', '>=', $start);
             }
-            if ($request->filled('end')) {
-                $paid->whereDate('day', '<=', $request->query('end'));
-                $pend->whereDate('day', '<=', $request->query('end'));
+            if ($end !== '') {
+                $paid->whereDate('fees.day', '<=', $end);
+                $pend->whereDate('fees.day', '<=', $end);
+                $ledgerIn->whereDate('entry_date', '<=', $end);
+                $ledgerOut->whereDate('entry_date', '<=', $end);
             }
-            $s->income = (float) $paid->selectRaw("COALESCE(SUM({$collectedSql}), 0) as total")->value('total');
+
+            $s->fee_collected = (float) $paid->selectRaw("COALESCE(SUM({$collectedSql}), 0) as total")->value('total');
+            $s->ledger_income = (float) $ledgerIn->sum('amount');
+            $s->income = $s->fee_collected + $s->ledger_income;
+            $s->expense = (float) $ledgerOut->sum('amount');
+            $s->net_balance = $s->income - $s->expense;
             $s->pending = (float) $pend->selectRaw("COALESCE(SUM({$netPaySql}), 0) as total")->value('total');
             $s->students_count = DB::table('students')->where('school_id', $s->id)->whereNull('deleted_at')->count();
             return $s;
         });
 
+        if ($request->query('export') === 'csv') {
+            return response()->streamDownload(function () use ($summaryRows) {
+                $out = fopen('php://output', 'w');
+                fputcsv($out, ['School', 'Fee Collected', 'Ledger Income', 'Total Income', 'Total Expense', 'Net Balance', 'Pending / Due', 'Active Students']);
+                foreach ($summaryRows as $r) {
+                    fputcsv($out, [
+                        $r->name,
+                        number_format($r->fee_collected, 2, '.', ''),
+                        number_format($r->ledger_income, 2, '.', ''),
+                        number_format($r->income, 2, '.', ''),
+                        number_format($r->expense, 2, '.', ''),
+                        number_format($r->net_balance, 2, '.', ''),
+                        number_format($r->pending, 2, '.', ''),
+                        $r->students_count,
+                    ]);
+                }
+                fclose($out);
+            }, 'income-expense-report.csv', ['Content-Type' => 'text/csv']);
+        }
+
         $schools = DB::table('schools')->when($sid, fn ($q) => $q->where('id', $sid))->orderBy('name')->get();
-        return view('platform.reports.income-expense', compact('summaryRows', 'schools'));
+        return view('platform.reports.income-expense', compact('summaryRows', 'schools', 'start', 'end'));
     }
 
     public function reportAttendanceTrends(Request $request)
@@ -2032,26 +2103,65 @@ class PlatformController extends Controller
         if (!$user?->hasPermission('module.attendance')) {
             abort(403, 'You do not have permission to view attendance trends.');
         }
-        $auditDate = $request->query('date', now()->toDateString());
+
+        $rawDate = trim((string) $request->query('date', ''));
+        $auditDate = preg_match('/^\d{4}-\d{2}-\d{2}$/', $rawDate)
+            ? $rawDate
+            : now('Asia/Kolkata')->toDateString();
+
+        $filterSid = $sid ?: ($request->filled('school_id') ? $request->integer('school_id') : null);
+
+        $anchor = \Illuminate\Support\Carbon::parse($auditDate);
         $trendSeries = [];
         for ($i = 29; $i >= 0; $i--) {
-            $d = now()->subDays($i)->toDateString();
+            $d = $anchor->copy()->subDays($i)->toDateString();
             $cnt = DB::table('attendance')
-                ->when($sid, fn ($q) => $q->where('school_id', $sid))
-                ->where('day', $d)
-                ->where('status', 'Present')
+                ->join('students', 'students.id', '=', 'attendance.student_id')
+                ->whereNull('students.deleted_at')
+                ->when($filterSid, fn ($q) => $q->where('attendance.school_id', $filterSid))
+                ->where('attendance.day', $d)
+                ->where('attendance.status', 'Present')
                 ->count();
             $trendSeries[] = ['label' => substr($d, 5), 'value' => $cnt];
         }
 
-        $breakdown = DB::table('schools')->when($sid, fn ($q) => $q->where('id', $sid))->orderBy('id')->get()->map(function ($s) use ($auditDate) {
-            $s->total_students = DB::table('students')->where('school_id', $s->id)->whereNull('deleted_at')->count();
-            $s->present_students = DB::table('attendance')->where('school_id', $s->id)->where('day', $auditDate)->where('status', 'Present')->count();
-            $s->staff_count = DB::table('staff')->where('school_id', $s->id)->count();
-            return $s;
-        });
+        $breakdown = DB::table('schools')
+            ->when($filterSid, fn ($q) => $q->where('id', $filterSid))
+            ->orderBy('id')
+            ->get()
+            ->map(function ($s) use ($auditDate) {
+                $s->total_students = DB::table('students')->where('school_id', $s->id)->whereNull('deleted_at')->count();
+                $s->present_students = DB::table('attendance')
+                    ->join('students', 'students.id', '=', 'attendance.student_id')
+                    ->whereNull('students.deleted_at')
+                    ->where('attendance.school_id', $s->id)
+                    ->where('attendance.day', $auditDate)
+                    ->where('attendance.status', 'Present')
+                    ->count();
+                $s->marked_students = DB::table('attendance')
+                    ->join('students', 'students.id', '=', 'attendance.student_id')
+                    ->whereNull('students.deleted_at')
+                    ->where('attendance.school_id', $s->id)
+                    ->where('attendance.day', $auditDate)
+                    ->count();
+                $s->staff_count = DB::table('staff')->where('school_id', $s->id)->count();
+                return $s;
+            });
 
-        return view('platform.reports.attendance-trends', compact('auditDate', 'trendSeries', 'breakdown'));
+        if ($request->query('export') === 'csv') {
+            return response()->streamDownload(function () use ($breakdown, $auditDate) {
+                $out = fopen('php://output', 'w');
+                fputcsv($out, ['Audit Date', 'School', 'Present Students', 'Marked Students', 'Total Active Students', 'Staff', 'Presence %']);
+                foreach ($breakdown as $b) {
+                    $pct = $b->total_students ? round(($b->present_students / $b->total_students) * 100, 1) : 0;
+                    fputcsv($out, [$auditDate, $b->name, $b->present_students, $b->marked_students, $b->total_students, $b->staff_count, $pct . '%']);
+                }
+                fclose($out);
+            }, "attendance-trends-{$auditDate}.csv", ['Content-Type' => 'text/csv']);
+        }
+
+        $schools = DB::table('schools')->when($sid, fn ($q) => $q->where('id', $sid))->orderBy('name')->get();
+        return view('platform.reports.attendance-trends', compact('auditDate', 'trendSeries', 'breakdown', 'schools'));
     }
 
     public function reportEngagementAudit()

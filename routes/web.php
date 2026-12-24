@@ -171,6 +171,8 @@ Route::middleware(['auth', 'active.account'])->group(function () {
         Route::post('/promotions/{id}/undo', [ExtendedSuiteController::class, 'promoteUndo'])->middleware(['permission:module.students', 'permission:records.write'])->whereNumber('id')->name('promotions.undo');
         Route::get('/fees', [ExtendedSuiteController::class, 'feesWorkspace'])->middleware('permission:module.fees')->name('fees.workspace');
         Route::post('/fees/discounts', [ExtendedSuiteController::class, 'feeDiscountStore'])->middleware(['permission:module.fees', 'permission:records.write'])->name('fees.discounts.store');
+        Route::post('/fees/discounts/{id}/update', [ExtendedSuiteController::class, 'feeDiscountUpdate'])->middleware(['permission:module.fees', 'permission:records.write'])->whereNumber('id')->name('fees.discounts.update');
+        Route::post('/fees/discounts/{id}/delete', [ExtendedSuiteController::class, 'feeDiscountDelete'])->middleware(['permission:module.fees', 'permission:records.write'])->whereNumber('id')->name('fees.discounts.delete');
         Route::post('/fees/discounts/apply', [ExtendedSuiteController::class, 'feeDiscountApply'])->middleware(['permission:module.fees', 'permission:records.write'])->name('fees.discounts.apply');
         Route::post('/fees/collect', [ExtendedSuiteController::class, 'feesCollect'])->middleware(['permission:module.fees', 'permission:records.write'])->name('fees.collect');
         Route::post('/fees/assign', [ExtendedSuiteController::class, 'feesAssign'])->middleware(['permission:module.fees', 'permission:records.write'])->name('fees.assign');

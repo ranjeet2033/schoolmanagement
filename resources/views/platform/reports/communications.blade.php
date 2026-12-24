@@ -24,14 +24,17 @@
         <a href="{{ route('platform.reports.communications', ['export' => 'csv'] + request()->query()) }}" class="button" style="background:#16a34a;color:#fff;min-height:32px;padding:4px 10px;font-size:12px"><x-erp-icon name="download"/> Export CSV</a>
     </header>
     <form method="get" action="{{ route('platform.reports.communications') }}" class="card-body">
-        <div class="form-grid" style="grid-template-columns:repeat(4,1fr)">
-            <label>School<select name="school_id"><option value="">All Schools</option>@foreach($schools as $s)<option value="{{ $s->id }}" @selected(request('school_id')==$s->id)>{{ $s->name }}</option>@endforeach</select></label>
+        <div class="form-grid" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr))">
+            @if($schools->count() > 1)
+                <label>School<select name="school_id"><option value="">All Schools</option>@foreach($schools as $s)<option value="{{ $s->id }}" @selected(request('school_id')==$s->id)>{{ $s->name }}</option>@endforeach</select></label>
+            @endif
             <label>Channel<select name="channel"><option value="">All Channels</option>@foreach(['MAIL','SMS','FCMCHANNEL','WHATSAPP','TELEGRAMCHANNEL'] as $c)<option @selected(request('channel')===$c)>{{ $c }}</option>@endforeach</select></label>
             <label>Status<select name="status"><option value="">All Statuses</option><option @selected(request('status')==='Sent')>Sent</option><option @selected(request('status')==='Failed')>Failed</option></select></label>
             <label>Search<input type="search" name="q" value="{{ request('q') }}" placeholder="Recipient or subject..."></label>
         </div>
         <div class="heading-actions" style="justify-content:flex-end">
             <button type="submit" class="button btn-orange">Apply Filters</button>
+            <a href="{{ route('platform.reports.communications') }}" class="button secondary">Reset</a>
         </div>
     </form>
 </section>

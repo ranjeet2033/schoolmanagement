@@ -5,8 +5,6 @@
         $clsBilled = (float) $assignStudents->sum(fn ($s) => (float) ($assignStats->get($s->id)->billed ?? 0));
         $clsPaid = (float) $assignStudents->sum(fn ($s) => (float) ($assignStats->get($s->id)->paid ?? 0));
         $clsDue = (float) $assignStudents->sum(fn ($s) => (float) ($assignStats->get($s->id)->due ?? 0));
-        $selectedSection = request('section', '');
-        $selectedCategory = request('category', '');
     @endphp
 
     <div class="page-heading" style="margin-bottom:14px;align-items:center">
@@ -22,29 +20,15 @@
     </div>
 
     <section class="card card-body" style="margin-bottom:14px">
-        <form method="get" action="{{ route('suite.fees.workspace') }}" class="form-grid" style="grid-template-columns:1.2fr 1fr 1fr 1.1fr auto;align-items:end;gap:12px">
+        <form method="get" action="{{ route('suite.fees.workspace') }}" class="form-grid" style="grid-template-columns:1.2fr 1.1fr 1.2fr auto auto;align-items:end;gap:12px">
             <input type="hidden" name="tab" value="assign">
             <label style="font-size:11px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:.03em">CLASS
                 <select name="class_id" style="margin-top:4px">
-                    @foreach($classes as $c)
+                    @forelse($classes as $c)
                         <option value="{{ $c->id }}" @selected($assignClassId == $c->id)>{{ $c->name }}</option>
-                    @endforeach
-                </select>
-            </label>
-            <label style="font-size:11px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:.03em">SECTION <span style="font-weight:500;color:#94a3b8">(OPTIONAL)</span>
-                <select name="section" style="margin-top:4px">
-                    <option value="">-- All Sections --</option>
-                    @foreach(['A', 'B', 'C'] as $sec)
-                        <option value="{{ $sec }}" @selected($selectedSection === $sec)>{{ $sec }}</option>
-                    @endforeach
-                </select>
-            </label>
-            <label style="font-size:11px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:.03em">CATEGORY <span style="font-weight:500;color:#94a3b8">(OPTIONAL)</span>
-                <select name="category" style="margin-top:4px">
-                    <option value="">-- All Categories --</option>
-                    @foreach(['GENERAL', 'OBC', 'SC', 'ST'] as $cat)
-                        <option value="{{ $cat }}" @selected($selectedCategory === $cat)>{{ $cat }}</option>
-                    @endforeach
+                    @empty
+                        <option value="">No classes available</option>
+                    @endforelse
                 </select>
             </label>
             <label style="font-size:11px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:.03em">FEE STATUS
@@ -54,9 +38,15 @@
                     <option value="no_fees" @selected(($assignFeeStatus ?? 'all') === 'no_fees')>No fees yet</option>
                 </select>
             </label>
+            <label style="font-size:11px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:.03em">SEARCH STUDENT
+                <input type="text" name="q" value="{{ request('q') }}" placeholder="Name or admission..." style="margin-top:4px">
+            </label>
             <button type="submit" class="button" style="background:#4f46e5;color:#fff;min-height:40px;padding:0 20px">
                 <x-erp-icon name="search"/> Retrieve
             </button>
+            @if(($assignFeeStatus ?? 'all') !== 'all' || request()->filled('q'))
+                <a href="{{ route('suite.fees.workspace', ['tab' => 'assign', 'class_id' => $assignClassId]) }}" class="button secondary" style="min-height:40px">Clear</a>
+            @endif
         </form>
     </section>
 
@@ -170,7 +160,7 @@
                 <table id="assign-students-table">
                     <thead>
                         <tr>
-                            <th style="width:38px"><input type="checkbox" id="assign-check-all" style="width:15px;height:15px" onchange="document.querySelectorAll('.assign-chk').forEach(c => c.checked = this.checked)"></th>
+                            <th style="width:38px"><input type="checkbox" id="assign-check-all" style="width:15px;height:15px" onchange="document.querySelectorAll('.assign-chk').forEach(c => { const row = c.closest('tr'); if (!row || !row.hidden) c.checked = this.checked; })"></th>
                             <th>ADMISSION NO</th>
                             <th>ROLL NO</th>
                             <th>STUDENT NAME</th>
@@ -197,7 +187,13 @@
                                 <td><input type="checkbox" class="assign-chk" name="student_ids[]" value="{{ $st->id }}" style="width:15px;height:15px"></td>
                                 <td style="font-size:12px;color:#475569">{{ $st->admission }}</td>
                                 <td style="font-size:12px;color:#475569">{{ $st->roll_no ?? ($idx + 1) }}</td>
-                                <td><a class="text-link" style="font-weight:600;color:#1e293b" href="{{ route('suite.students.profile', $st->id) }}">{{ $st->name }}</a></td>
+                                <td>
+                                    @if(auth()->user()->hasPermission('module.students'))
+                                        <a class="text-link" style="font-weight:600;color:#1e293b" href="{{ route('suite.students.profile', $st->id) }}">{{ $st->name }}</a>
+                                    @else
+                                        <strong style="color:#1e293b">{{ $st->name }}</strong>
+                                    @endif
+                                </td>
                                 <td>
                                     <button type="button" onclick="toggleStudentGroups({{ $st->id }})" style="display:inline-flex;align-items:center;gap:4px;background:#f1f5f9;border:1px solid #e2e8f0;border-radius:6px;padding:3px 9px;font-size:11px;font-weight:700;color:#1e293b;cursor:pointer">
                                         <span>›</span> {{ $groupCount }} {{ $groupCount === 1 ? 'GROUP' : 'GROUPS' }}
@@ -226,9 +222,10 @@
                                     @else
                                         <div style="display:flex;flex-wrap:wrap;gap:8px">
                                             @foreach($stFees as $sf)
+                                                @php $sfAmt = $sf->status === 'Paid' ? (float) ($sf->paid_amount ?? \App\Support\FeeDiscountHelper::netPayable($sf)) : \App\Support\FeeDiscountHelper::netPayable($sf); @endphp
                                                 <div style="background:#fff;border:1px solid #e2e8f0;border-radius:7px;padding:6px 10px;font-size:11.5px;display:inline-flex;align-items:center;gap:8px">
                                                     <strong>{{ $sf->name }}</strong>
-                                                    <span>₹{{ number_format($sf->amount, 0) }}</span>
+                                                    <span>₹{{ number_format($sfAmt, 0) }}</span>
                                                     <span style="color:#64748b">{{ \Carbon\Carbon::parse($sf->day)->format('d M, Y') }}</span>
                                                     <span class="badge {{ $sf->status === 'Paid' ? 'green' : 'amber' }}" style="font-size:10px">{{ $sf->status }}</span>
                                                 </div>
@@ -248,7 +245,7 @@
         @if($assignStudents->isNotEmpty() && auth()->user()->hasPermission('records.write'))
             <div style="margin-top:14px;display:flex;justify-content:flex-end">
                 <button type="submit" id="assign-submit-btn" class="button" style="background:#16a34a;color:#fff;min-height:42px;padding:0 22px;font-weight:700;box-shadow:0 4px 12px rgba(22,163,74,.25)">
-                    <x-erp-icon name="receipt"/> Assign Fees Now
+                    <x-erp-icon name="receipt"/> <span id="assign-submit-label">Assign Fees Now</span>
                 </button>
             </div>
         @endif
@@ -329,7 +326,8 @@
                     if (submitBtn) {
                         submitBtn.style.background = '#dc2626';
                         submitBtn.style.boxShadow = '0 4px 12px rgba(220,38,38,.25)';
-                        submitBtn.textContent = 'Unassign Selected Fees';
+                        var lbl = document.getElementById('assign-submit-label');
+                        if (lbl) lbl.textContent = 'Unassign Selected Fees';
                     }
                 } else {
                     form.action = form.dataset.assignUrl;
@@ -344,7 +342,8 @@
                     if (submitBtn) {
                         submitBtn.style.background = '#16a34a';
                         submitBtn.style.boxShadow = '0 4px 12px rgba(22,163,74,.25)';
-                        submitBtn.textContent = 'Assign Fees Now';
+                        var lbl = document.getElementById('assign-submit-label');
+                        if (lbl) lbl.textContent = 'Assign Fees Now';
                     }
                 }
             };
@@ -422,6 +421,12 @@
                         alert('Please select at least one student.');
                         return false;
                     }
+                    if (currentMode === 'unassign') {
+                        if (!confirm('Unassign pending "' + finalVal + '" fees from ' + checked + ' selected student(s)? Already-paid items will be protected.')) {
+                            e.preventDefault();
+                            return false;
+                        }
+                    }
                 });
             }
         })();
@@ -429,7 +434,6 @@
 
 @elseif($tab === 'carry-forward')
     @php
-        $cfSection = request('section', 'A');
         $cfFeeGroups = $feeTypesSummary->pluck('name')->values();
         $defaultCfGroup = $cfFeeGroups->first() ?? 'Previous Year Dues';
         $selectedCfGroup = trim((string) request('fee_group', $defaultCfGroup));
@@ -440,44 +444,42 @@
     <h2 style="margin:0 0 14px;font-size:21px;font-weight:700;color:#0f172a">Bulk Fee Entry / Carry Forward</h2>
 
     <section class="card card-body" style="margin-bottom:14px">
-        <form method="get" action="{{ route('suite.fees.workspace') }}">
+        <form method="get" action="{{ route('suite.fees.workspace') }}" class="form-grid" style="grid-template-columns:1.1fr 1.2fr 1.2fr auto auto;align-items:end;gap:12px">
             <input type="hidden" name="tab" value="carry-forward">
-            <div class="form-grid" style="grid-template-columns:1fr 1fr 1fr;gap:14px">
-                <label style="font-size:11px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:.03em">CLASS <span style="color:#dc2626">*</span>
-                    <select name="class_id" style="margin-top:4px">
-                        @foreach($classes as $c)
-                            <option value="{{ $c->id }}" @selected($assignClassId == $c->id)>{{ $c->name }}</option>
-                        @endforeach
-                    </select>
-                </label>
-                <label style="font-size:11px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:.03em">SECTION <span style="color:#dc2626">*</span>
-                    <select name="section" style="margin-top:4px">
-                        @foreach(['A', 'B', 'C'] as $sec)
-                            <option value="{{ $sec }}" @selected($cfSection === $sec)>{{ $sec }}</option>
-                        @endforeach
-                    </select>
-                </label>
-                <label style="font-size:11px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:.03em">FEE GROUP <span style="color:#dc2626">*</span>
-                    <select name="fee_group" style="margin-top:4px">
-                        @foreach($cfFeeGroups as $fg)
-                            <option value="{{ $fg }}" @selected($selectedCfGroup === $fg)>{{ $fg }}</option>
-                        @endforeach
-                        @if(!$cfFeeGroups->contains('Previous Year Dues'))
-                            <option value="Previous Year Dues" @selected($selectedCfGroup === 'Previous Year Dues')>Previous Year Dues</option>
-                        @endif
-                    </select>
-                </label>
-            </div>
-            <div style="margin-top:12px">
-                <button type="submit" class="button" style="background:#4f46e5;color:#fff;min-height:36px;padding:0 16px;font-size:12.5px">
-                    <x-erp-icon name="search"/> Search
-                </button>
-            </div>
+            <label style="font-size:11px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:.03em">CLASS <span style="color:#dc2626">*</span>
+                <select name="class_id" style="margin-top:4px">
+                    @forelse($classes as $c)
+                        <option value="{{ $c->id }}" @selected($assignClassId == $c->id)>{{ $c->name }}</option>
+                    @empty
+                        <option value="">No classes available</option>
+                    @endforelse
+                </select>
+            </label>
+            <label style="font-size:11px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:.03em">FEE GROUP <span style="color:#dc2626">*</span>
+                <select name="fee_group" style="margin-top:4px">
+                    @foreach($cfFeeGroups as $fg)
+                        <option value="{{ $fg }}" @selected($selectedCfGroup === $fg)>{{ $fg }}</option>
+                    @endforeach
+                    @if(!$cfFeeGroups->contains('Previous Year Dues'))
+                        <option value="Previous Year Dues" @selected($selectedCfGroup === 'Previous Year Dues')>Previous Year Dues</option>
+                    @endif
+                </select>
+            </label>
+            <label style="font-size:11px;font-weight:700;color:#475569;text-transform:uppercase;letter-spacing:.03em">SEARCH STUDENT
+                <input type="text" name="q" value="{{ request('q') }}" placeholder="Name or admission..." style="margin-top:4px">
+            </label>
+            <button type="submit" class="button" style="background:#4f46e5;color:#fff;min-height:40px;padding:0 18px;font-size:12.5px">
+                <x-erp-icon name="search"/> Load
+            </button>
+            @if(request()->filled('q'))
+                <a href="{{ route('suite.fees.workspace', ['tab' => 'carry-forward', 'class_id' => $assignClassId, 'fee_group' => $selectedCfGroup]) }}" class="button secondary" style="min-height:40px">Clear</a>
+            @endif
         </form>
     </section>
 
     <form method="post" action="{{ route('suite.fees.carry-forward') }}">
         @csrf
+        <input type="hidden" name="idempotency_key" value="{{ (string) \Illuminate\Support\Str::uuid() }}">
         <input type="hidden" name="class_id" value="{{ $assignClassId }}">
         <input type="hidden" name="name" value="{{ $selectedCfGroup }}">
 
@@ -496,7 +498,7 @@
                 <div style="display:flex;flex-wrap:wrap;align-items:center;gap:16px">
                     <div style="min-width:250px">
                         <label style="font-size:11.5px;font-weight:700;color:#1e293b;display:block">Due date for new balances
-                            <input type="date" name="day" required value="{{ now()->toDateString() }}" style="margin-top:4px">
+                            <input type="date" name="day" required value="{{ now('Asia/Kolkata')->toDateString() }}" style="margin-top:4px">
                         </label>
                     </div>
                     <div style="flex:1;min-width:260px;font-size:12px;color:#475569;line-height:1.5;padding-top:14px">
@@ -512,25 +514,32 @@
                             <th style="width:48px">#</th>
                             <th>STUDENT NAME</th>
                             <th>ADMISSION NO</th>
-                            <th>ROLL NUMBER</th>
-                            <th>FATHER NAME</th>
+                            <th>GUARDIAN</th>
+                            <th style="text-align:right">EXISTING DUE</th>
                             <th style="text-align:right">{{ strtoupper($selectedCfGroup) }} (₹)</th>
                         </tr>
                     </thead>
                     <tbody>
                         @forelse($assignStudents as $idx => $st)
+                            @php $existingDue = (float) ($assignStats->get($st->id)->due ?? 0); @endphp
                             <tr>
                                 <td style="color:#64748b">{{ $idx + 1 }}</td>
-                                <td><a class="text-link" style="font-weight:600;color:#1e293b" href="{{ route('suite.students.profile', $st->id) }}">{{ $st->name }}</a></td>
+                                <td>
+                                    @if(auth()->user()->hasPermission('module.students'))
+                                        <a class="text-link" style="font-weight:600;color:#1e293b" href="{{ route('suite.students.profile', $st->id) }}">{{ $st->name }}</a>
+                                    @else
+                                        <strong style="color:#1e293b">{{ $st->name }}</strong>
+                                    @endif
+                                </td>
                                 <td style="color:#475569">{{ $st->admission }}</td>
-                                <td style="color:#475569">{{ $st->roll_no ?? ($idx + 1) }}</td>
-                                <td style="color:#475569">{{ $st->guardian }}</td>
+                                <td style="color:#475569">{{ $st->guardian ?: '—' }}</td>
+                                <td style="text-align:right;font-weight:600;color:{{ $existingDue > 0 ? '#dc2626' : '#94a3b8' }}">₹{{ number_format($existingDue, 2) }}</td>
                                 <td style="width:190px;text-align:right">
                                     <input type="number" step="0.01" min="0" name="amounts[{{ $st->id }}]" value="0.00" style="width:160px;min-height:34px;border:1px solid #cbd8e1;border-radius:6px;padding:4px 10px;text-align:right;font-size:12.5px">
                                 </td>
                             </tr>
                         @empty
-                            <tr><td colspan="6" class="empty">No students found in this class.</td></tr>
+                            <tr><td colspan="6" class="empty">No active students found in this class.</td></tr>
                         @endforelse
                     </tbody>
                 </table>

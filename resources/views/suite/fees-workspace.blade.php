@@ -69,7 +69,7 @@
         <div class="card stat" style="border-left:4px solid #dc2626">
             <small>DUE NOW</small>
             <strong style="color:#dc2626">₹{{ number_format($totalDue, 0) }}</strong>
-            <span>{{ $topDefaulters->count() }} student(s) with dues</span>
+            <span>{{ $defaultersCount ?? $topDefaulters->count() }} student(s) with dues</span>
         </div>
         <div class="card stat" style="border-left:4px solid #4f46e5">
             <small>COLLECTED TODAY</small>
@@ -185,7 +185,7 @@
                             <strong style="display:block;font-size:12.5px">{{ $tx->student_name }}</strong>
                             <small style="color:var(--muted)">{{ $tx->name }} · {{ $tx->day }}</small>
                         </div>
-                        <strong class="price-green">₹{{ number_format($tx->amount, 2) }}</strong>
+                        <strong class="price-green">₹{{ number_format((float) ($tx->paid_amount ?? $tx->net_amount ?? $tx->amount), 2) }}</strong>
                     </div>
                 @empty
                     <p class="empty">No collections recorded yet.</p>
@@ -315,7 +315,7 @@
                                     $fPaid = $isPaid ? (float) ($f->paid_amount ?? $fNet) : 0.0;
                                     $fBal = $isPaid ? 0.0 : $fNet;
                                 @endphp
-                                <tr style="background:{{ $isPaid ? '#dcfce7' : '#fee2e2' }}">
+                                <tr style="background:{{ $isPaid ? '#dcfce7' : '#fee2e2' }};color:#0f172a">
                                     <td>
                                         @if(!$isPaid)
                                             <input type="checkbox" class="fee-chk" name="fee_ids[]" value="{{ $f->id }}" checked style="width:15px;height:15px">
@@ -345,7 +345,7 @@
                         </tbody>
                         @if($studentFees->isNotEmpty())
                             <tfoot>
-                                <tr style="background:#fef9c3;font-weight:800">
+                                <tr style="background:#fef9c3;color:#0f172a;font-weight:800">
                                     <td colspan="4">Sub-Total ({{ $studentFees->count() }})</td>
                                     <td>₹{{ number_format($sAssigned, 2) }}</td>
                                     <td style="color:#16a34a">₹{{ number_format($sPaid, 2) }}</td>
@@ -379,6 +379,12 @@
             <header class="card-header" style="min-height:50px"><div><h2>Filter Students with Due Fees</h2></div></header>
             <form method="get" action="{{ route('suite.fees.workspace') }}" class="record-filters">
                 <input type="hidden" name="tab" value="collect">
+                <select name="student_id" onchange="if(this.value) this.form.submit()">
+                    <option value="">Quick open any student...</option>
+                    @foreach($students as $stOpt)
+                        <option value="{{ $stOpt->id }}">{{ $stOpt->name }} ({{ $stOpt->admission }})</option>
+                    @endforeach
+                </select>
                 <select name="class_id">
                     <option value="">All Classes</option>
                     @foreach($classes as $c)
@@ -473,7 +479,7 @@
             <x-erp-icon name="wallet"/>
         </div>
         <div class="due-kpi" style="background:linear-gradient(135deg,#8b5cf6,#6d28d9)">
-            <div><span>DISCOUNT GIVEN</span><strong>₹0.00</strong></div>
+            <div><span>DISCOUNT GIVEN</span><strong>₹{{ number_format($dueDiscountTotal ?? 0, 2) }}</strong></div>
             <x-erp-icon name="badge"/>
         </div>
         <div class="due-kpi" style="background:linear-gradient(135deg,#ef4444,#dc2626)">
@@ -512,7 +518,13 @@
                         <tr class="due-row" data-due-search="{{ strtolower($st->student_name.' '.$st->admission.' '.($st->guardian ?? '')) }}">
                             <td>{{ $idx + 1 }}</td>
                             <td>{{ $st->admission }}</td>
-                            <td><a class="text-link" href="{{ route('suite.students.profile', $st->student_id) }}">{{ $st->student_name }}</a></td>
+                            <td>
+                                @if(auth()->user()->hasPermission('module.students'))
+                                    <a class="text-link" href="{{ route('suite.students.profile', $st->student_id) }}">{{ $st->student_name }}</a>
+                                @else
+                                    <strong>{{ $st->student_name }}</strong>
+                                @endif
+                            </td>
                             <td>{{ $st->guardian ?? '—' }}</td>
                             <td>{{ $st->fee_groups_count }} fee {{ Str::plural('group', $st->fee_groups_count) }}</td>
                             <td style="white-space:nowrap">
@@ -523,16 +535,20 @@
                             </td>
                             <td>₹{{ number_format($st->total_amount, 2) }}</td>
                             <td>₹{{ number_format($st->paid_amount, 2) }}</td>
-                            <td>₹0.00</td>
+                            <td>₹{{ number_format($st->discount_amount ?? 0, 2) }}</td>
                             <td style="color:#dc2626;font-weight:800;white-space:nowrap">
                                 ₹{{ number_format($st->due_total, 2) }}
                                 <small class="late-fine-tag" @if(!request()->boolean('show_fines')) hidden @endif style="display:block;color:#d97706;font-weight:600">+ ₹{{ number_format($defaultFine, 2) }} fine</small>
                             </td>
                             <td style="white-space:nowrap">
                                 <div class="row-actions" style="gap:5px">
-                                    <a class="button" style="background:#16a34a;color:#fff;min-height:28px;padding:3px 9px;font-size:11px" href="{{ route('suite.fees.workspace', ['tab' => 'collect', 'student_id' => $st->student_id]) }}">Collect</a>
-                                    @if($st->phone)
-                                        <a class="button secondary" style="min-height:28px;padding:3px 9px;font-size:11px;color:#16a34a;border-color:#bbf7d0" href="https://wa.me/{{ preg_replace('/\D+/', '', $st->phone) }}?text={{ urlencode('Fee Reminder: ₹'.number_format($st->due_total, 2).' due for '.$st->student_name.' ('.$st->admission.').') }}" target="_blank" rel="noopener">Send</a>
+                                    @if($canWriteFees)
+                                        <a class="button" style="background:#16a34a;color:#fff;min-height:28px;padding:3px 9px;font-size:11px" href="{{ route('suite.fees.workspace', ['tab' => 'collect', 'student_id' => $st->student_id]) }}">Collect</a>
+                                        @if($st->phone)
+                                            <a class="button secondary" style="min-height:28px;padding:3px 9px;font-size:11px;color:#16a34a;border-color:#bbf7d0" href="https://wa.me/{{ preg_replace('/\D+/', '', $st->phone) }}?text={{ urlencode('Fee Reminder: ₹'.number_format($st->due_total, 2).' due for '.$st->student_name.' ('.$st->admission.').') }}" target="_blank" rel="noopener">Send</a>
+                                        @endif
+                                    @else
+                                        <span class="badge amber">Due</span>
                                     @endif
                                 </div>
                             </td>

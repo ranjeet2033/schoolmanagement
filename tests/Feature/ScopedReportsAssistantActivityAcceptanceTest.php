@@ -134,4 +134,139 @@ class ScopedReportsAssistantActivityAcceptanceTest extends TestCase
             ->assertSee('Beta Activity Event')
             ->assertSee('Legacy Platform Historical Event');
     }
+
+    public function test_income_expense_report_reconciles_fees_ledger_date_filters_and_csv_export(): void
+    {
+        app(RolesAndPermissionsSeeder::class)->run(true);
+
+        $schoolA = DB::table('schools')->insertGetId([
+            'name' => 'Alpha International', 'city' => 'Pune', 'email' => 'alpha@ie.test', 'status' => 'Active',
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $schoolB = DB::table('schools')->insertGetId([
+            'name' => 'Beta Public', 'city' => 'Mumbai', 'email' => 'beta@ie.test', 'status' => 'Active',
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $classA = DB::table('classes')->insertGetId(['school_id' => $schoolA, 'name' => 'Alpha 1', 'year' => '2026', 'created_at' => now(), 'updated_at' => now()]);
+        $studentA = DB::table('students')->insertGetId([
+            'school_id' => $schoolA, 'class_id' => $classA, 'admission' => 'IE-01',
+            'name' => 'Alpha Kid', 'guardian' => 'Parent', 'phone' => '9111111111', 'status' => 'Enrolled',
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+        DB::table('fees')->insert([
+            'school_id' => $schoolA, 'student_id' => $studentA, 'name' => 'Tuition',
+            'amount' => 11111.00, 'day' => '2026-12-20', 'status' => 'Paid',
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+
+        DB::table('accounts_ledger')->insert([
+            [
+                'school_id' => $schoolA,
+                'category' => 'Grants',
+                'name' => 'Book Fair Grant',
+                'entry_type' => 'Income',
+                'amount' => 1500.00,
+                'entry_date' => '2026-12-20',
+                'payment_mode' => 'Bank Transfer',
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+            [
+                'school_id' => $schoolA,
+                'category' => 'Utilities',
+                'name' => 'Electricity Bill',
+                'entry_type' => 'Expense',
+                'amount' => 2000.00,
+                'entry_date' => '2026-12-21',
+                'payment_mode' => 'Bank Transfer',
+                'created_at' => now(),
+                'updated_at' => now(),
+            ],
+        ]);
+
+        $superAdmin = User::where('role', 'Super Admin')->firstOrFail();
+
+        // Super Admin sees fee_collected (11,111) + ledger_income (1,500) = 12,611.00, expense 2,000.00, net 10,611.00 for School A
+        $this->actingAs($superAdmin);
+        $this->get(route('platform.reports.income-expense', ['school_id' => $schoolA]))
+            ->assertOk()
+            ->assertSee('11,111.00')
+            ->assertSee('1,500.00')
+            ->assertSee('12,611.00')
+            ->assertSee('2,000.00')
+            ->assertSee('10,611.00')
+            ->assertDontSee('<td><strong>Beta Public</strong></td>', false);
+
+        // Date filter matching ledger dates
+        $this->get(route('platform.reports.income-expense', [
+            'school_id' => $schoolA,
+            'start' => '2026-12-20',
+            'end' => '2026-12-22',
+        ]))->assertOk()
+            ->assertSee('1,500.00')
+            ->assertSee('2,000.00');
+
+        // CSV export succeeds with filtered rows
+        $csv = $this->get(route('platform.reports.income-expense', [
+            'school_id' => $schoolA,
+            'export' => 'csv',
+        ]))->assertOk();
+        $this->assertStringContainsString('income-expense-report.csv', (string) $csv->headers->get('content-disposition'));
+        $this->assertStringContainsString('Alpha International', $csv->streamedContent());
+    }
+
+    public function test_attendance_trends_handles_invalid_date_excludes_deleted_students_and_exports_csv(): void
+    {
+        app(RolesAndPermissionsSeeder::class)->run(true);
+
+        $schoolA = DB::table('schools')->insertGetId([
+            'name' => 'Alpha Attendance', 'city' => 'Delhi', 'email' => 'alpha@att.test', 'status' => 'Active',
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $classA = DB::table('classes')->insertGetId([
+            'school_id' => $schoolA, 'name' => 'Class 5', 'year' => '2026', 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $activeStu = DB::table('students')->insertGetId([
+            'school_id' => $schoolA, 'class_id' => $classA, 'admission' => 'ATT-1',
+            'name' => 'Active Student', 'guardian' => 'P1', 'phone' => '9000000001', 'status' => 'Active',
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+        $deletedStu = DB::table('students')->insertGetId([
+            'school_id' => $schoolA, 'class_id' => $classA, 'admission' => 'ATT-2',
+            'name' => 'Deleted Student', 'guardian' => 'P2', 'phone' => '9000000002', 'status' => 'Active',
+            'deleted_at' => now(), 'created_at' => now(), 'updated_at' => now(),
+        ]);
+
+        DB::table('attendance')->insert([
+            ['school_id' => $schoolA, 'student_id' => $activeStu, 'day' => '2026-12-24', 'status' => 'Present', 'created_at' => now(), 'updated_at' => now()],
+            ['school_id' => $schoolA, 'student_id' => $deletedStu, 'day' => '2026-12-24', 'status' => 'Present', 'created_at' => now(), 'updated_at' => now()],
+        ]);
+
+        $superAdmin = User::where('role', 'Super Admin')->firstOrFail();
+        $this->actingAs($superAdmin);
+
+        // Invalid date falls back cleanly without 500 error
+        $this->get(route('platform.reports.attendance-trends', ['date' => 'not-a-date']))->assertOk();
+
+        // Valid date excludes soft-deleted student (1 / 1 = 100%, HEALTHY)
+        $this->get(route('platform.reports.attendance-trends', ['school_id' => $schoolA, 'date' => '2026-12-24']))
+            ->assertOk()
+            ->assertSee('Alpha Attendance')
+            ->assertSee('100%')
+            ->assertSee('HEALTHY');
+
+        // Unmarked date shows NOT MARKED instead of CRITICAL ABSENTEEISM
+        $this->get(route('platform.reports.attendance-trends', ['school_id' => $schoolA, 'date' => '2026-12-10']))
+            ->assertOk()
+            ->assertSee('NOT MARKED');
+
+        // CSV export succeeds
+        $csv = $this->get(route('platform.reports.attendance-trends', [
+            'school_id' => $schoolA,
+            'date' => '2026-12-24',
+            'export' => 'csv',
+        ]))->assertOk();
+        $this->assertStringContainsString('attendance-trends-2026-12-24.csv', (string) $csv->headers->get('content-disposition'));
+        $this->assertStringContainsString('Alpha Attendance', $csv->streamedContent());
+    }
 }

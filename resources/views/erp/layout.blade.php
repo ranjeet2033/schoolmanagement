@@ -29,6 +29,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>@yield('title', 'Dashboard') · JUST eCAMPUS</title>
+<link rel="icon" type="image/png" href="{{ asset('erp/favicon.png') }}?v={{ filemtime(public_path('erp/favicon.png')) }}">
+<link rel="shortcut icon" href="{{ asset('favicon.ico') }}?v={{ filemtime(public_path('favicon.ico')) }}">
+<link rel="apple-touch-icon" href="{{ asset('erp/favicon.png') }}?v={{ filemtime(public_path('erp/favicon.png')) }}">
 <link rel="stylesheet" href="{{ asset('erp/app.css') }}?v={{ filemtime(public_path('erp/app.css')) }}">
 <script src="{{ asset('erp/app.js') }}?v={{ filemtime(public_path('erp/app.js')) }}" defer></script>
 <style>:root{--accent:{{ $themeAccent }};--accent-dark:color-mix(in srgb, {{ $themeAccent }} 85%, #000);--side:{{ $themeSide }};}</style>

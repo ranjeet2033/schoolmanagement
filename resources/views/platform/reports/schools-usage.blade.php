@@ -4,7 +4,9 @@
 <div class="page-heading">
     <div><h1>Schools Usage &amp; Health Report</h1></div>
     <div class="heading-actions">
-        <a href="{{ route('erp.export', 'schools') }}" class="button" style="background:#16a34a;color:#fff"><x-erp-icon name="download"/> Export to CSV</a>
+        @if(auth()->user()->hasPermission('platform.schools'))
+            <a href="{{ route('erp.export', 'schools') }}" class="button" style="background:#16a34a;color:#fff"><x-erp-icon name="download"/> Export to CSV</a>
+        @endif
     </div>
 </div>
 
