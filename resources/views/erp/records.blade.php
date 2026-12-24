@@ -57,7 +57,7 @@
 <section class="card">
     <form class="record-filters" action="{{ route('erp.index', $module) }}">
         <label class="hub-search"><x-erp-icon name="search"/><input type="search" name="q" value="{{ request('q') }}" placeholder="Search records" aria-label="Search records"></label>
-        @if(isset($references['school_id']))
+        @if(isset($references['school_id']) && $references['school_id']->count() > 1)
             <select name="school" aria-label="Filter by school"><option value="">All schools</option>@foreach($references['school_id'] as $option)<option value="{{ $option->id }}" @selected(request()->integer('school') === $option->id)>{{ $option->name }}</option>@endforeach</select>
         @endif
         <button class="button secondary">Apply</button>

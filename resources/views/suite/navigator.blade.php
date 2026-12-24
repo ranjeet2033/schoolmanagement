@@ -33,8 +33,12 @@
         <span class="badge violet">{{ $school->name ?? 'JUST eCAMPUS' }}</span>
     </header>
     <div class="card-body nav-arch-wrap">
+        @php
+            $archSample = $flatModules->take(12);
+            $archLeftCount = (int) ceil($archSample->count() / 2);
+        @endphp
         <div class="nav-arch-col">
-            @foreach($flatModules->take(6) as $leftMod)
+            @foreach($archSample->take($archLeftCount) as $leftMod)
                 <a href="{{ route('erp.index', $leftMod['key']) }}" class="nav-chip">
                     <x-erp-icon :name="$leftMod['icon']" style="width:14px;height:14px;color:var(--accent)"/>
                     <span>{{ $leftMod['label'] }}</span>
@@ -52,7 +56,7 @@
         </div>
 
         <div class="nav-arch-col">
-            @foreach($flatModules->skip(6)->take(6) as $rightMod)
+            @foreach($archSample->skip($archLeftCount) as $rightMod)
                 <a href="{{ route('erp.index', $rightMod['key']) }}" class="nav-chip">
                     <x-erp-icon :name="$rightMod['icon']" style="width:14px;height:14px;color:var(--accent)"/>
                     <span>{{ $rightMod['label'] }}</span>
@@ -148,9 +152,9 @@
 @endforeach
 
 <style>
-.nav-arch-wrap{display:grid;grid-template-columns:minmax(200px,260px) auto minmax(200px,260px);align-items:center;justify-content:center;gap:32px;padding:22px;background:radial-gradient(circle at center,rgba(79,70,229,.06) 0%,transparent 72%)}
+.nav-arch-wrap{display:grid;grid-template-columns:minmax(200px,260px) auto minmax(200px,260px);align-items:center;justify-content:center;gap:32px;padding:22px;background:radial-gradient(circle at center,color-mix(in srgb,var(--accent) 8%,transparent) 0%,transparent 72%)}
 .nav-arch-col{display:grid;gap:7px}
-.nav-arch-orb{min-width:170px;border-radius:18px;background:linear-gradient(135deg,var(--accent),#0284c7);color:#fff;display:grid;place-content:center;text-align:center;padding:20px 22px;box-shadow:0 12px 28px rgba(15,23,42,.16)}
+.nav-arch-orb{min-width:170px;border-radius:18px;background:linear-gradient(135deg,var(--accent),var(--accent-dark));color:#fff;display:grid;place-content:center;text-align:center;padding:20px 22px;box-shadow:0 12px 28px rgba(15,23,42,.16)}
 .nav-core-tag{font-size:9.5px;font-weight:800;letter-spacing:.1em;opacity:.82;margin-bottom:4px}
 .nav-arch-orb strong{font-size:14px;line-height:1.25}
 .nav-arch-orb small{font-size:11px;opacity:.9;margin-top:5px}

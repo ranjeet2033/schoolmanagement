@@ -250,6 +250,9 @@ class SuiteController extends Controller
         $linkedIds = $user?->linkedStudentIds();
 
         $type = $request->query('type', 'students');
+        if ($type === 'staff') {
+            abort_unless($user && !$user->isStudentParent() && $user->hasPermission('module.staff'), 403);
+        }
         $schools = DB::table('schools')
             ->when($sid, fn ($q) => $q->where('id', $sid))
             ->orderBy('name')->get()->keyBy('id');
@@ -678,10 +681,12 @@ class SuiteController extends Controller
         $school = $sid ? DB::table('schools')->find($sid) : null;
 
         $canWrite = $user->hasPermission('records.write');
+        $linkedIds = $user->linkedStudentIds();
+        $linkedNames = $user->linkedParticipantNames();
         $subLinks = [
             'fees' => $canWrite
                 ? [['Finance Hub', route('suite.fees.workspace')], ['Collect Fees', route('suite.fees.workspace', ['tab' => 'collect'])], ['Challans', route('suite.fees.workspace', ['tab' => 'challans'])]]
-                : [['Finance Hub', route('suite.fees.workspace')]],
+                : [['Finance Hub', route('suite.fees.workspace')], ['Due Fees', route('suite.fees.workspace', ['tab' => 'due'])], ['Challans', route('suite.fees.workspace', ['tab' => 'challans'])]],
             'students' => array_values(array_filter([
                 ['ID Cards', route('suite.id-cards')],
                 $canWrite ? ['Promotions', route('suite.promotions')] : null,
@@ -704,18 +709,27 @@ class SuiteController extends Controller
             ['label' => 'AI Assistant', 'desc' => 'Natural-language campus insights', 'url' => route('suite.ai-assistant'), 'icon' => 'activity', 'tone' => 'rose', 'allow' => true],
             ['label' => 'Import Hub', 'desc' => 'CSV dry-run & bulk batch import', 'url' => route('suite.import-hub'), 'icon' => 'database', 'tone' => 'blue', 'allow' => \App\Support\ImportUndoAuth::canAccessImportHub($user)],
             ['label' => 'Undo Center', 'desc' => 'Reverse recent bulk actions safely', 'url' => route('suite.undo-center'), 'icon' => 'lock', 'tone' => 'amber', 'allow' => \App\Support\ImportUndoAuth::canAccessUndoCenter($user)],
-            ['label' => 'Apps Center', 'desc' => 'Integrations & campus extensions', 'url' => route('suite.apps-center'), 'icon' => 'globe', 'tone' => 'cyan', 'allow' => true],
+            ['label' => 'Apps Center', 'desc' => 'Integrations & campus extensions', 'url' => route('suite.apps-center'), 'icon' => 'globe', 'tone' => 'cyan', 'allow' => !$user->isStudentParent()],
         ])->filter(fn ($t) => $t['allow'])->values();
 
         $modules = collect(config('erp'))
             ->filter(fn ($def, $key) => $user->hasPermission($key === 'schools' ? 'platform.schools' : "module.{$key}"))
-            ->map(function ($def, $key) use ($sid, $subLinks) {
+            ->map(function ($def, $key) use ($sid, $subLinks, $linkedIds, $linkedNames) {
                 $q = DB::table($key);
                 if ($sid && $key !== 'schools' && \Illuminate\Support\Facades\Schema::hasColumn($key, 'school_id')) {
                     $q->where('school_id', $sid);
                 }
                 if ($key === 'students') {
                     $q->whereNull('deleted_at');
+                }
+                if ($linkedIds !== null) {
+                    if (in_array($key, ['fees', 'results'], true)) {
+                        empty($linkedIds) ? $q->whereRaw('1 = 0') : $q->whereIn('student_id', $linkedIds);
+                    } elseif ($key === 'chat_messages') {
+                        empty($linkedNames)
+                            ? $q->whereRaw('1 = 0')
+                            : $q->where(fn ($sub) => $sub->whereIn('sender', $linkedNames)->orWhereIn('recipient', $linkedNames));
+                    }
                 }
                 return [
                     'key' => $key,

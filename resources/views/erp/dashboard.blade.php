@@ -15,11 +15,11 @@
     $polyline = implode(' ', $points);
 @endphp
 
-<div class="page-heading">
-    <div>
+<div class="platform-hero">
+    <div style="min-width:0">
         <div class="console-badge"><span class="live-dot"></span> PLATFORM CONSOLE</div>
-        <h1>{{ $greeting }}, {{ auth()->user()->name }}</h1>
-        <p>School overview &amp; platform telemetry — {{ now()->timezone('Asia/Kolkata')->format('l, F j, Y · g:i A') }}</p>
+        <h1 style="margin:6px 0 4px;font-size:clamp(21px,2.4vw,26px);letter-spacing:-.02em">{{ $greeting }}, {{ auth()->user()->name }}</h1>
+        <p style="margin:0;color:var(--muted);font-size:12.5px">School overview &amp; platform telemetry — {{ now()->timezone('Asia/Kolkata')->format('l, F j, Y · g:i A') }}</p>
     </div>
     <div class="heading-actions">
         <span class="live-pill"><span class="live-dot"></span> LIVE FEED</span>
@@ -28,6 +28,9 @@
         @endif
     </div>
 </div>
+<style>
+.platform-hero{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px 20px;margin-bottom:16px;box-shadow:0 2px 10px rgba(15,23,42,.04)}
+</style>
 
 <section class="stat-grid" aria-label="Platform metrics">
     <a class="card stat" href="{{ route('platform.schools') }}">

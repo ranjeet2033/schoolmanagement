@@ -250,8 +250,10 @@ class ErpController extends Controller
         $students = $user->hasPermission('module.students')
             ? DB::table('students')->when($sid, fn ($q) => $q->where('school_id', $sid))->whereNull('deleted_at')->selectRaw('school_id, count(*) as total')->groupBy('school_id')->pluck('total', 'school_id')
             : collect();
+        $collectedSql = \App\Support\FeeDiscountHelper::collectedSql('fees');
+        $netPaySql = \App\Support\FeeDiscountHelper::netPayableSql('fees');
         $fees = $user->hasPermission('module.fees')
-            ? DB::table('fees')->when($sid, fn ($q) => $q->where('school_id', $sid))->selectRaw('school_id, status, sum(amount) as total')->groupBy('school_id', 'status')->get()->groupBy('school_id')
+            ? DB::table('fees')->when($sid, fn ($q) => $q->where('school_id', $sid))->selectRaw("school_id, status, COALESCE(SUM(CASE WHEN status = 'Paid' THEN {$collectedSql} ELSE {$netPaySql} END), 0) as total")->groupBy('school_id', 'status')->get()->groupBy('school_id')
             : collect();
         return view('erp.reports', compact('schools', 'students', 'fees'));
     }

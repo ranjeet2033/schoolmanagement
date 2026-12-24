@@ -1,14 +1,14 @@
 @php
     $appSettings = \Illuminate\Support\Facades\DB::table('platform_settings')->whereIn('key', ['appearance_preset', 'custom_primary', 'custom_sidebar'])->pluck('value', 'key');
     $themeCatalog = [
-        'default' => ['Teal Classic', '#087d72', '#1d2937'],
-        'ocean'   => ['Ocean Blue',   '#0284c7', '#0f172a'],
-        'royal'   => ['Royal Indigo', '#4f46e5', '#1e1b4b'],
-        'emerald' => ['Emerald',      '#16a34a', '#14291f'],
-        'sunset'  => ['Sunset Amber', '#d97706', '#291d14'],
-        'rose'    => ['Rose Berry',   '#e11d48', '#2d1523'],
+        'default' => ['Indigo Pro',   '#4f46e5', '#0f172a'],
+        'ocean'   => ['Ocean Blue',   '#0284c7', '#0c192c'],
+        'teal'    => ['Teal Classic', '#0d9488', '#102428'],
+        'emerald' => ['Emerald',      '#059669', '#0e241b'],
+        'sunset'  => ['Amber Gold',   '#d97706', '#1e1b18'],
+        'rose'    => ['Rose Berry',   '#e11d48', '#24121c'],
     ];
-    $presetMap = ['Default' => ['#087d72', '#1d2937'], 'Ocean' => ['#0284c7', '#0f172a'], 'Royal' => ['#4f46e5', '#1e1b4b']];
+    $presetMap = ['Default' => ['#4f46e5', '#0f172a'], 'Ocean' => ['#0284c7', '#0c192c'], 'Royal' => ['#4f46e5', '#1e1b4b']];
     $sessionTheme = session('erp_theme') ?: request()->cookie('erp_theme');
     $sessionMode = session('erp_mode') ?: request()->cookie('erp_mode', 'light');
     if ($sessionTheme && isset($themeCatalog[$sessionTheme])) {
@@ -16,8 +16,8 @@
     } else {
         $preset = $appSettings['appearance_preset'] ?? 'Default';
         [$themeAccent, $themeSide] = $preset === 'Custom'
-            ? [$appSettings['custom_primary'] ?? '#7c3aed', $appSettings['custom_sidebar'] ?? '#1d2937']
-            : ($presetMap[$preset] ?? ['#087d72', '#1d2937']);
+            ? [$appSettings['custom_primary'] ?? '#4f46e5', $appSettings['custom_sidebar'] ?? '#0f172a']
+            : ($presetMap[$preset] ?? ['#4f46e5', '#0f172a']);
     }
     if ($sessionMode === 'dark') {
         $themeSide = '#0b1220';
@@ -31,7 +31,7 @@
 <title>@yield('title', 'Dashboard') · JUST eCAMPUS</title>
 <link rel="stylesheet" href="{{ asset('erp/app.css') }}?v={{ filemtime(public_path('erp/app.css')) }}">
 <script src="{{ asset('erp/app.js') }}?v={{ filemtime(public_path('erp/app.js')) }}" defer></script>
-<style>:root{--accent:{{ $themeAccent }};--accent-dark:{{ $themeAccent }};--side:{{ $themeSide }};}</style>
+<style>:root{--accent:{{ $themeAccent }};--accent-dark:color-mix(in srgb, {{ $themeAccent }} 85%, #000);--side:{{ $themeSide }};}</style>
 </head>
 <body>
 @guest
@@ -154,7 +154,7 @@
                         ['suite.ai-assistant', 'AI Assistant', 'activity', 'rose', true],
                         ['suite.import-hub', 'Import Hub', 'database', 'green', \App\Support\ImportUndoAuth::canAccessImportHub($u)],
                         ['suite.undo-center', 'Undo Center', 'lock', 'amber', \App\Support\ImportUndoAuth::canAccessUndoCenter($u)],
-                        ['suite.apps-center', 'Apps Center', 'globe', 'cyan', true],
+                        ['suite.apps-center', 'Apps Center', 'globe', 'cyan', !$u->isStudentParent()],
                         ['suite.certificates', 'Certificates', 'file', 'violet', $u->hasPermission('module.results')],
                         ['suite.lab-desk', 'Lab Issue Desk', 'puzzle', 'green', $u->hasPermission('module.labs')],
                         ['suite.room-bookings', 'Room Bookings', 'calendar', 'blue', $u->hasPermission('module.rooms')],
@@ -207,7 +207,7 @@
                 $notifSid = \App\Support\SchoolContext::userScope($u) === 'school'
                     ? ($u->school_id ? (int) $u->school_id : -1)
                     : (session('impersonating_school_id') ? (int) session('impersonating_school_id') : null);
-                $recentAlerts = $notifSid === -1
+                $recentAlerts = ($notifSid === -1 || $u->isStudentParent())
                     ? collect()
                     : \Illuminate\Support\Facades\DB::table('erp_activity')
                         ->when($notifSid !== null, fn ($q) => $q->where('school_id', $notifSid))

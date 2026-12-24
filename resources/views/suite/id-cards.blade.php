@@ -5,7 +5,9 @@
     <div><h1>ID Cards Generator</h1><p>Printable Student &amp; Staff smart ID cards.</p></div>
     <div class="heading-actions no-print">
         <a href="{{ route('suite.id-cards', ['type' => 'students']) }}" class="button {{ $type === 'students' ? 'btn-cyan' : 'secondary' }}">Students</a>
-        <a href="{{ route('suite.id-cards', ['type' => 'staff']) }}" class="button {{ $type === 'staff' ? 'btn-cyan' : 'secondary' }}">Staff</a>
+        @if(auth()->user()->hasPermission('module.staff'))
+            <a href="{{ route('suite.id-cards', ['type' => 'staff']) }}" class="button {{ $type === 'staff' ? 'btn-cyan' : 'secondary' }}">Staff</a>
+        @endif
         <button type="button" class="button btn-orange" onclick="window.print()">Print Cards</button>
     </div>
 </div>

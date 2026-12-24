@@ -193,6 +193,28 @@ class CompletedFixesRegressionReviewTest extends TestCase
             ->assertSee('ADM-101')
             ->assertDontSee('ADM-102');
 
+        // Student/Parent dashboard & sidebar hide Collect Fees, CRITICAL when ₹0 due, and Apps Center
+        $this->actingAs($this->studentParentA)->get(route('dashboard'))
+            ->assertOk()
+            ->assertDontSee('Collect Fees')
+            ->assertDontSee('CRITICAL')
+            ->assertDontSee('Apps Center');
+
+        // Student/Parent ERP Navigator: scoped counts, no Collect Fees / Apps Center / + quick-add
+        $this->actingAs($this->studentParentA)->get(route('suite.navigator'))
+            ->assertOk()
+            ->assertSee('Due Fees')
+            ->assertDontSee('Collect Fees')
+            ->assertDontSee('Apps Center')
+            ->assertDontSee('class="nav-quick-add"', false);
+
+        // Accountant dashboard & sidebar show Finance & Fees, hide academic/non-permitted modules
+        $this->actingAs($this->accountantA)->get(route('dashboard'))
+            ->assertOk()
+            ->assertSee('Collect Fees')
+            ->assertDontSee('Student List')
+            ->assertDontSee('Staff Directory');
+
         // Custom Read-Only Auditor: allowed 360 reports & login-logs view, denied destructive clear & student write
         $this->actingAs($this->customReadOnlyA)->get(route('suite.reports-360'))->assertOk();
         $this->actingAs($this->customReadOnlyA)->get(route('platform.reports.login-logs'))->assertOk();

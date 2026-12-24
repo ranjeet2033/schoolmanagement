@@ -17,7 +17,9 @@
             <h2 style="margin-bottom:4px">{{ $title }}</h2>
             <small style="color:var(--muted);display:block;margin-bottom:10px">{{ $sub }}</small>
             <p style="font-size:13px;color:var(--muted);margin-bottom:14px">{{ $desc }}</p>
-            <a href="{{ route('platform.settings', ['section' => 'app-branding']) }}" class="button btn-cyan">Configure &amp; Links</a>
+            @if(auth()->user()->hasPermission('platform.settings'))
+                <a href="{{ route('platform.settings', ['section' => 'app-branding']) }}" class="button btn-cyan">Configure &amp; Links</a>
+            @endif
         </section>
     @endforeach
 </div>

@@ -166,7 +166,7 @@ Route::middleware(['auth', 'active.account'])->group(function () {
         Route::post('/transport-boarding', [ExtendedSuiteController::class, 'transportBoardStore'])->middleware(['permission:module.transport', 'permission:records.write'])->name('transport-boarding.store');
         Route::get('/hostel-allocations', [ExtendedSuiteController::class, 'hostelAllocations'])->middleware('permission:module.hostels')->name('hostel-allocations');
         Route::post('/hostel-allocations', [ExtendedSuiteController::class, 'hostelAllocate'])->middleware(['permission:module.hostels', 'permission:records.write'])->name('hostel-allocations.store');
-        Route::get('/promotions', [ExtendedSuiteController::class, 'promotions'])->middleware('permission:module.students')->name('promotions');
+        Route::get('/promotions', [ExtendedSuiteController::class, 'promotions'])->middleware(['permission:module.students', 'permission:records.write'])->name('promotions');
         Route::post('/promotions', [ExtendedSuiteController::class, 'promoteStore'])->middleware(['permission:module.students', 'permission:records.write'])->name('promotions.store');
         Route::post('/promotions/{id}/undo', [ExtendedSuiteController::class, 'promoteUndo'])->middleware(['permission:module.students', 'permission:records.write'])->whereNumber('id')->name('promotions.undo');
         Route::get('/fees', [ExtendedSuiteController::class, 'feesWorkspace'])->middleware('permission:module.fees')->name('fees.workspace');

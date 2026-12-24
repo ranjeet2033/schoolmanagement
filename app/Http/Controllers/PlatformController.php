@@ -201,6 +201,7 @@ class PlatformController extends Controller
         if ($sid && $dobColumn) {
             $studentsWithDob = DB::table('students')
                 ->where('school_id', $sid)
+                ->when($linkedIds !== null, fn ($q) => empty($linkedIds) ? $q->whereRaw('1 = 0') : $q->whereIn('id', $linkedIds))
                 ->whereNull('deleted_at')
                 ->whereNotNull($dobColumn)
                 ->get(['name', 'admission', $dobColumn]);
@@ -241,8 +242,8 @@ class PlatformController extends Controller
             : collect();
 
         $allQuickActions = [
-            ['Collect Fees', 'wallet', '#1e293b', 'module.fees', route('suite.fees.workspace', ['tab' => 'collect'])],
-            ['Student Admission', 'plus', '#d96b6b', 'module.students', route('erp.index', ['module' => 'students', 'new' => 1])],
+            ['Collect Fees', 'wallet', '#1e293b', 'module.fees', route('suite.fees.workspace', ['tab' => 'collect']), true],
+            ['Student Admission', 'plus', '#d96b6b', 'module.students', route('erp.index', ['module' => 'students', 'new' => 1]), true],
             ['Student List', 'users', '#0f766e', 'module.students', route('erp.index', 'students')],
             ['Student Attendance', 'check', '#0d9488', 'module.attendance', route('erp.index', 'attendance')],
             ['QR & Biometric', 'activity', '#0284c7', 'module.attendance', route('suite.smart-attendance')],
@@ -253,17 +254,20 @@ class PlatformController extends Controller
             ['Library Issues', 'book', '#0f766e', 'module.library', route('suite.library-issues')],
             ['Transport Boarding', 'bus', '#d96b6b', 'module.transport', route('suite.transport-boarding')],
             ['Hostel Beds', 'school', '#4c1d95', 'module.hostels', route('suite.hostel-allocations')],
-            ['Canteen POS', 'wallet', '#f59e0b', 'module.canteen_wallets', route('suite.canteen-pos')],
+            ['Canteen POS', 'wallet', '#f59e0b', 'module.canteen_wallets', route('suite.canteen-pos'), true],
             ['Certificates', 'badge', '#7f1d1d', 'module.results', route('suite.certificates')],
             ['ID Cards', 'user', '#0f766e', 'module.students', route('suite.id-cards')],
             ['Lead Management', 'users', '#1e293b', 'module.leads', route('erp.index', 'leads')],
-            ['Front Office', 'grid', '#7f1d1d', 'module.front_office', route('erp.index', 'front_office')],
+            ['Front Office', 'grid', '#7f1d95', 'module.front_office', route('erp.index', 'front_office')],
             ['Accounts & Finance', 'chart', '#0d9488', 'module.accounts_ledger', route('erp.index', 'accounts_ledger')],
             ['360° Reports', 'chart', '#4c1d95', 'reports.view', route('suite.reports-360')],
             ['School Website', 'globe', '#1e293b', 'module.school_pages', $school?->subdomain ? route('public.website', $school->subdomain) : route('erp.index', 'school_pages')],
         ];
 
-        $quickActions = array_values(array_filter($allQuickActions, fn ($item) => $user->hasPermission($item[3])));
+        $quickActions = array_values(array_filter(
+            $allQuickActions,
+            fn ($item) => $user->hasPermission($item[3]) && (empty($item[5]) || $user->hasPermission('records.write'))
+        ));
 
         return view('erp.school-dashboard', compact(
             'school', 'studentsCount', 'staffCount', 'attPresent', 'attTotal',
@@ -1998,7 +2002,9 @@ class PlatformController extends Controller
             $schoolsQuery->where('id', $request->integer('school_id'));
         }
 
-        $summaryRows = $schoolsQuery->get()->map(function ($s) use ($request) {
+        $collectedSql = \App\Support\FeeDiscountHelper::collectedSql('fees');
+        $netPaySql = \App\Support\FeeDiscountHelper::netPayableSql('fees');
+        $summaryRows = $schoolsQuery->get()->map(function ($s) use ($request, $collectedSql, $netPaySql) {
             $paid = DB::table('fees')->where('school_id', $s->id)->where('status', 'Paid');
             $pend = DB::table('fees')->where('school_id', $s->id)->where('status', 'Pending');
             if ($request->filled('start')) {
@@ -2009,8 +2015,8 @@ class PlatformController extends Controller
                 $paid->whereDate('day', '<=', $request->query('end'));
                 $pend->whereDate('day', '<=', $request->query('end'));
             }
-            $s->income = (float) $paid->sum('amount');
-            $s->pending = (float) $pend->sum('amount');
+            $s->income = (float) $paid->selectRaw("COALESCE(SUM({$collectedSql}), 0) as total")->value('total');
+            $s->pending = (float) $pend->selectRaw("COALESCE(SUM({$netPaySql}), 0) as total")->value('total');
             $s->students_count = DB::table('students')->where('school_id', $s->id)->whereNull('deleted_at')->count();
             return $s;
         });
@@ -2050,9 +2056,10 @@ class PlatformController extends Controller
 
     public function reportEngagementAudit()
     {
-        $audits = DB::table('schools')->orderBy('id')->get()->map(function ($s) {
+        $sid = \App\Support\SchoolContext::resolve(Auth::user());
+        $audits = DB::table('schools')->when($sid, fn ($q) => $q->where('id', $sid))->orderBy('id')->get()->map(function ($s) {
             $academic = DB::table('classes')->where('school_id', $s->id)->count()
-                + DB::table('students')->where('school_id', $s->id)->count()
+                + DB::table('students')->where('school_id', $s->id)->whereNull('deleted_at')->count()
                 + DB::table('exams')->where('school_id', $s->id)->count();
             $comm = DB::table('notices')->where('school_id', $s->id)->count()
                 + DB::table('comms_logs')->where('school_id', $s->id)->count();
@@ -2072,11 +2079,13 @@ class PlatformController extends Controller
 
     public function reportCommunications(Request $request)
     {
+        $sid = \App\Support\SchoolContext::resolve(Auth::user());
         $query = DB::table('comms_logs')
             ->leftJoin('schools', 'schools.id', '=', 'comms_logs.school_id')
+            ->when($sid, fn ($q) => $q->where('comms_logs.school_id', $sid))
             ->select('comms_logs.*', 'schools.name as school_name');
 
-        if ($request->filled('school_id')) $query->where('comms_logs.school_id', $request->integer('school_id'));
+        if (!$sid && $request->filled('school_id')) $query->where('comms_logs.school_id', $request->integer('school_id'));
         if ($request->filled('channel')) $query->where('comms_logs.channel', $request->query('channel'));
         if ($request->filled('status')) $query->where('comms_logs.status', $request->query('status'));
         if ($q = trim((string) $request->query('q', ''))) {
@@ -2093,12 +2102,12 @@ class PlatformController extends Controller
             }, 'communications.csv', ['Content-Type' => 'text/csv']);
         }
 
-        $totalSent = DB::table('comms_logs')->where('status', 'Sent')->count();
-        $totalFailed = DB::table('comms_logs')->where('status', 'Failed')->count();
-        $byChannel = DB::table('comms_logs')->selectRaw('channel, COUNT(*) as total')->groupBy('channel')->pluck('total', 'channel')->toArray();
+        $totalSent = DB::table('comms_logs')->when($sid, fn ($q) => $q->where('school_id', $sid))->where('status', 'Sent')->count();
+        $totalFailed = DB::table('comms_logs')->when($sid, fn ($q) => $q->where('school_id', $sid))->where('status', 'Failed')->count();
+        $byChannel = DB::table('comms_logs')->when($sid, fn ($q) => $q->where('school_id', $sid))->selectRaw('channel, COUNT(*) as total')->groupBy('channel')->pluck('total', 'channel')->toArray();
 
         $logs = $query->latest('comms_logs.id')->paginate(20)->withQueryString();
-        $schools = DB::table('schools')->orderBy('name')->get();
+        $schools = DB::table('schools')->when($sid, fn ($q) => $q->where('id', $sid))->orderBy('name')->get();
         return view('platform.reports.communications', compact('logs', 'schools', 'totalSent', 'totalFailed', 'byChannel'));
     }
 }
