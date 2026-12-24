@@ -410,7 +410,7 @@ class SuiteController extends Controller
                 $messages[] = 'No valid rows found to import.';
             }
 
-            return back()->withInput()->withErrors(['csv_data' => $messages]);
+            return redirect()->route('suite.import-hub')->withInput()->withErrors(['csv_data' => $messages]);
         }
 
         $insertedCount = DB::transaction(function () use ($data, $parsed) {
@@ -479,7 +479,7 @@ class SuiteController extends Controller
             return count($insertedIds);
         });
 
-        return back()->with('status', "Imported {$insertedCount} {$data['module']} records.");
+        return redirect()->route('suite.import-hub')->with('status', "Imported {$insertedCount} {$data['module']} records.");
     }
 
     public function importUndo(int $batchId)
@@ -505,7 +505,7 @@ class SuiteController extends Controller
             }
             DB::table('import_batches')->where('id', $batchId)->update(['undone_at' => now()]);
         }
-        return back()->with('status', "Import batch #{$batchId} undone.");
+        return redirect()->route('suite.import-hub')->with('status', "Import batch #{$batchId} undone.");
     }
 
     public function undoCenter()

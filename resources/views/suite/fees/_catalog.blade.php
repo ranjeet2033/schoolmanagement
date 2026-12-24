@@ -264,21 +264,47 @@
     @endif
 
 @elseif($tab === 'types')
+    @php
+        $typeTotalBilled = (float) $feeTypesSummary->sum('total_amount');
+        $typeTotalPaid = (float) $feeTypesSummary->sum('paid_amount');
+        $typeTotalDue = (float) $feeTypesSummary->sum('due_amount');
+    @endphp
     <div class="page-heading" style="margin-bottom:14px;align-items:center">
         <div><h2 style="margin:0;font-size:20px;font-weight:700;color:#0f172a">Fee Types</h2></div>
         <div class="heading-actions" style="gap:8px">
             <button type="button" class="button secondary" onclick="document.getElementById('how-fee-types-modal').classList.add('open')">
                 <x-erp-icon name="info"/> How Fee Types Work
             </button>
-            <a href="{{ route('suite.fees.workspace', ['tab' => 'import']) }}" class="button secondary">
-                <x-erp-icon name="upload"/> Import
-            </a>
             <a href="{{ route('erp.export', 'fees') }}" class="button secondary">
-                <x-erp-icon name="download"/> Export Template
+                <x-erp-icon name="download"/> Export CSV
             </a>
-            <a href="{{ route('suite.fees.workspace', ['tab' => 'assign']) }}" class="button" style="background:#4f46e5;color:#fff">
-                + Add New Fee Type
-            </a>
+            @if(auth()->user()->hasPermission('records.write'))
+                <a href="{{ route('suite.fees.workspace', ['tab' => 'import']) }}" class="button secondary">
+                    <x-erp-icon name="upload"/> Import
+                </a>
+                <a href="{{ route('suite.fees.workspace', ['tab' => 'assign']) }}" class="button" style="background:#4f46e5;color:#fff">
+                    + Add New Fee Type
+                </a>
+            @endif
+        </div>
+    </div>
+
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:12px;margin-bottom:16px">
+        <div class="card card-body" style="border-left:4px solid #4f46e5;padding:12px 16px">
+            <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--muted)">Fee Types</div>
+            <div style="font-size:22px;font-weight:800;color:#4f46e5;margin-top:2px">{{ number_format($feeTypesSummary->count()) }}</div>
+        </div>
+        <div class="card card-body" style="border-left:4px solid #0891b2;padding:12px 16px">
+            <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--muted)">Total Billed</div>
+            <div style="font-size:22px;font-weight:800;color:#0891b2;margin-top:2px">₹{{ number_format($typeTotalBilled, 2) }}</div>
+        </div>
+        <div class="card card-body" style="border-left:4px solid #16a34a;padding:12px 16px">
+            <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--muted)">Collected</div>
+            <div style="font-size:22px;font-weight:800;color:#16a34a;margin-top:2px">₹{{ number_format($typeTotalPaid, 2) }}</div>
+        </div>
+        <div class="card card-body" style="border-left:4px solid #dc2626;padding:12px 16px">
+            <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--muted)">Pending</div>
+            <div style="font-size:22px;font-weight:800;color:#dc2626;margin-top:2px">₹{{ number_format($typeTotalDue, 2) }}</div>
         </div>
     </div>
 
@@ -288,10 +314,7 @@
                 <x-erp-icon name="receipt"/>
                 <h2 style="margin:0;font-size:15px">Fee Types ({{ $feeTypesSummary->count() }})</h2>
             </div>
-            <div class="row-actions" style="gap:4px">
-                <span class="page-pill active" style="background:#eef2ff;color:#4f46e5;border-color:#c7d2fe"><x-erp-icon name="list"/></span>
-                <span class="page-pill"><x-erp-icon name="grid"/></span>
-            </div>
+            <span class="badge" style="background:#eef2ff;color:#4f46e5">{{ number_format($feeTypesSummary->count()) }} types</span>
         </header>
 
         <x-erp-datatable-toolbar table-id="fee-types-table" placeholder="Search fee types..." />
@@ -303,23 +326,36 @@
                         <th style="width:48px">#</th>
                         <th>NAME</th>
                         <th>FEE CODE</th>
-                        <th>DESCRIPTION</th>
-                        <th style="text-align:right;width:120px">ACTIONS</th>
+                        <th>SUMMARY</th>
+                        <th style="text-align:right">COLLECTED</th>
+                        <th style="text-align:right">PENDING</th>
+                        <th style="text-align:right;width:190px">ACTIONS</th>
                     </tr>
                 </thead>
                 <tbody>
                     @forelse($feeTypesSummary as $idx => $ft)
+                        @php $discAmt = (float) ($ft->discount_amount ?? 0); @endphp
                         <tr>
                             <td style="color:#64748b">{{ $idx + 1 }}</td>
                             <td><strong style="color:#0f172a">{{ $ft->name }}</strong></td>
                             <td><span class="badge cyan">{{ strtoupper(\Illuminate\Support\Str::slug($ft->name, '_')) }}</span></td>
-                            <td style="color:#64748b;font-size:12.5px">₹{{ number_format($ft->total_amount, 2) }} billed across {{ $ft->item_count }} item(s)</td>
-                            <td style="text-align:right">
-                                <a class="text-link" href="{{ route('suite.fees.workspace', ['tab' => 'transactions', 'q' => $ft->name]) }}">Transactions →</a>
+                            <td style="color:#64748b;font-size:12.5px">
+                                ₹{{ number_format((float) $ft->total_amount, 2) }} billed across {{ $ft->item_count }} item(s)
+                                @if($discAmt > 0)
+                                    <small style="display:block;color:#0891b2;font-size:10.5px">Discounts: ₹{{ number_format($discAmt, 2) }}</small>
+                                @endif
+                            </td>
+                            <td style="text-align:right;font-weight:600;color:#16a34a">₹{{ number_format((float) $ft->paid_amount, 2) }}</td>
+                            <td style="text-align:right;font-weight:600;color:{{ ($ft->due_amount ?? 0) > 0 ? '#dc2626' : '#94a3b8' }}">₹{{ number_format((float) $ft->due_amount, 2) }}</td>
+                            <td style="text-align:right;white-space:nowrap">
+                                <div class="row-actions" style="justify-content:flex-end;gap:8px">
+                                    <a class="text-link" href="{{ route('suite.fees.workspace', ['tab' => 'due', 'q' => $ft->name]) }}" style="font-size:12px;color:#d97706">Dues</a>
+                                    <a class="text-link" href="{{ route('suite.fees.workspace', ['tab' => 'transactions', 'q' => $ft->name]) }}" style="font-size:12px">Transactions →</a>
+                                </div>
                             </td>
                         </tr>
                     @empty
-                        <tr><td colspan="5" class="empty">No fee types found.</td></tr>
+                        <tr><td colspan="7" class="empty">No fee types found.</td></tr>
                     @endforelse
                 </tbody>
             </table>

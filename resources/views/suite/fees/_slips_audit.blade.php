@@ -1,18 +1,18 @@
 @if($tab === 'due-slip')
     @php
-        $slipMonth = request('month', now()->format('F'));
-        $slipYear = request('year', now()->format('Y'));
-        $slipBasis = request('basis', 'Full Outstanding (all unpaid)');
+        $slipTotalStudents = (int) $classSlipGroups->sum('student_count');
+        $slipDueStudents = (int) $classSlipGroups->sum('due_students_count');
+        $slipTotalDue = (float) $classSlipGroups->sum('due_amount');
     @endphp
     <section class="card" style="margin-bottom:14px">
         <header class="card-header" style="min-height:46px">
             <div style="display:flex;align-items:center;gap:8px">
                 <x-erp-icon name="calendar"/>
-                <h2 style="margin:0;font-size:14.5px">Select Month</h2>
+                <h2 style="margin:0;font-size:14.5px">Select Month &amp; Due Basis</h2>
             </div>
         </header>
         <div class="card-body">
-            <form method="get" action="{{ route('suite.fees.workspace') }}" class="form-grid" style="grid-template-columns:1fr 1fr 1.3fr auto;align-items:end;gap:12px">
+            <form method="get" action="{{ route('suite.fees.workspace') }}" class="form-grid" style="grid-template-columns:1fr 1fr 1.3fr auto auto;align-items:end;gap:12px">
                 <input type="hidden" name="tab" value="due-slip">
                 <label style="font-size:11px;font-weight:700;color:#475569;text-transform:uppercase">MONTH
                     <select name="month" style="margin-top:4px">
@@ -22,24 +22,46 @@
                     </select>
                 </label>
                 <label style="font-size:11px;font-weight:700;color:#475569;text-transform:uppercase">YEAR
-                    <input type="number" name="year" value="{{ $slipYear }}" style="margin-top:4px">
+                    <input type="number" min="2000" max="2100" name="year" value="{{ $slipYear }}" style="margin-top:4px">
                 </label>
                 <label style="font-size:11px;font-weight:700;color:#475569;text-transform:uppercase">DUE BASIS
                     <select name="basis" style="margin-top:4px">
                         <option value="Full Outstanding (all unpaid)" @selected($slipBasis === 'Full Outstanding (all unpaid)')>Full Outstanding (all unpaid)</option>
-                        <option value="Till Selected Month" @selected($slipBasis === 'Till Selected Month')>Till Selected Month</option>
+                        <option value="Till Selected Month" @selected($slipBasis === 'Till Selected Month')>Till Selected Month (≤ {{ \Illuminate\Support\Carbon::parse($slipCutoffDate)->format('d M, Y') }})</option>
                     </select>
                 </label>
                 <button type="submit" class="button" style="background:#4f46e5;color:#fff;min-height:40px;padding:0 18px">
                     <x-erp-icon name="search"/> Generate
                 </button>
+                @if(request()->filled('month') || request()->filled('year') || request()->filled('basis'))
+                    <a href="{{ route('suite.fees.workspace', ['tab' => 'due-slip']) }}" class="button secondary" style="min-height:40px">Reset</a>
+                @endif
             </form>
         </div>
     </section>
 
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:12px;margin-bottom:14px">
+        <div class="card card-body" style="border-left:4px solid #4f46e5;padding:12px 16px">
+            <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--muted)">Classes</div>
+            <div style="font-size:22px;font-weight:800;color:#4f46e5;margin-top:2px">{{ number_format($classSlipGroups->count()) }}</div>
+        </div>
+        <div class="card card-body" style="border-left:4px solid #0891b2;padding:12px 16px">
+            <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--muted)">Active Students</div>
+            <div style="font-size:22px;font-weight:800;color:#0891b2;margin-top:2px">{{ number_format($slipTotalStudents) }}</div>
+        </div>
+        <div class="card card-body" style="border-left:4px solid #d97706;padding:12px 16px">
+            <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--muted)">Students With Due</div>
+            <div style="font-size:22px;font-weight:800;color:#d97706;margin-top:2px">{{ number_format($slipDueStudents) }}</div>
+        </div>
+        <div class="card card-body" style="border-left:4px solid #dc2626;padding:12px 16px">
+            <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--muted)">Total Due Amount</div>
+            <div style="font-size:22px;font-weight:800;color:#dc2626;margin-top:2px">₹{{ number_format($slipTotalDue, 2) }}</div>
+        </div>
+    </div>
+
     <div style="background:#eef2ff;border:1px solid #c7d2fe;color:#3730a3;border-radius:8px;padding:10px 14px;font-size:12px;margin-bottom:14px;display:flex;align-items:center;gap:8px">
         <x-erp-icon name="fees"/>
-        <span>Showing <strong>{{ $slipBasis }}</strong>. Every <strong>Download PDF</strong> and <strong>Send to Parents</strong> below uses this basis — change <em>Due Basis</em> above and re-generate to switch.</span>
+        <span>Showing <strong>{{ $slipBasis }}</strong>{{ $slipBasis === 'Till Selected Month' ? ' (due on or before ' . \Illuminate\Support\Carbon::parse($slipCutoffDate)->format('d M, Y') . ')' : '' }}. Change <em>Due Basis</em> above and click <strong>Generate</strong> to recalculate.</span>
     </div>
 
     <section class="card">
@@ -48,13 +70,10 @@
                 <x-erp-icon name="receipt"/>
                 <h2 style="margin:0;font-size:15px">Due Slips for {{ $slipMonth }} {{ $slipYear }}</h2>
             </div>
-            <div class="row-actions" style="gap:4px">
-                <span class="page-pill active" style="background:#eef2ff;color:#4f46e5;border-color:#c7d2fe"><x-erp-icon name="list"/></span>
-                <span class="page-pill"><x-erp-icon name="grid"/></span>
-            </div>
+            <span class="badge" style="background:#eef2ff;color:#4f46e5">{{ number_format($classSlipGroups->count()) }} classes</span>
         </header>
 
-        <x-erp-datatable-toolbar table-id="due-slips-table" placeholder="Search..." />
+        <x-erp-datatable-toolbar table-id="due-slips-table" placeholder="Search class..." />
 
         <div class="table-wrap">
             <table id="due-slips-table">
@@ -62,9 +81,11 @@
                     <tr>
                         <th style="width:48px">#</th>
                         <th>MONTH</th>
-                        <th>CLASS &amp; SECTION</th>
-                        <th>STUDENTS</th>
-                        <th style="text-align:right;width:165px">ACTIONS</th>
+                        <th>CLASS</th>
+                        <th>ACTIVE STUDENTS</th>
+                        <th>STUDENTS WITH DUE</th>
+                        <th style="text-align:right">DUE AMOUNT (₹)</th>
+                        <th style="text-align:right;width:190px">ACTIONS</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -73,20 +94,22 @@
                             <td style="color:#64748b">{{ $idx + 1 }}</td>
                             <td>{{ $slipMonth }} {{ $slipYear }}</td>
                             <td><strong>{{ $cg->name }}</strong></td>
-                            <td><span class="badge cyan">{{ $cg->student_count }}</span></td>
-                            <td style="text-align:right">
-                                <div style="display:inline-flex;flex-direction:column;gap:4px;align-items:stretch;width:132px">
-                                    <button type="button" onclick="window.print()" class="button secondary" style="min-height:26px;padding:2px 8px;font-size:11px;justify-content:center">
-                                        <x-erp-icon name="download"/> Download PDF
+                            <td><span class="badge gray">{{ $cg->student_count }}</span></td>
+                            <td><span class="badge {{ $cg->due_students_count > 0 ? 'amber' : 'green' }}">{{ $cg->due_students_count }}</span></td>
+                            <td style="text-align:right;font-weight:700;color:{{ $cg->due_amount > 0 ? '#dc2626' : '#16a34a' }}">₹{{ number_format($cg->due_amount, 2) }}</td>
+                            <td style="text-align:right;white-space:nowrap">
+                                <div class="row-actions" style="justify-content:flex-end;gap:6px">
+                                    <button type="button" onclick="window.print()" class="button secondary" style="min-height:28px;padding:3px 9px;font-size:11px">
+                                        <x-erp-icon name="download"/> Print
                                     </button>
-                                    <a class="button" style="background:#4f46e5;color:#fff;min-height:26px;padding:2px 8px;font-size:11px;justify-content:center" href="{{ route('suite.fees.workspace', ['tab' => 'due', 'class_id' => $cg->id]) }}">
-                                        Send to Parents
+                                    <a class="button" style="background:#4f46e5;color:#fff;min-height:28px;padding:3px 9px;font-size:11px" href="{{ route('suite.fees.workspace', array_filter(['tab' => 'due', 'class_id' => $cg->id, 'due_filter' => $slipBasis === 'Till Selected Month' ? 'month' : null])) }}">
+                                        View Dues
                                     </a>
                                 </div>
                             </td>
                         </tr>
                     @empty
-                        <tr><td colspan="5" class="empty">No classes found.</td></tr>
+                        <tr><td colspan="7" class="empty">No classes found.</td></tr>
                     @endforelse
                 </tbody>
             </table>
@@ -94,6 +117,25 @@
     </section>
 
 @elseif($tab === 'due-history')
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:12px;margin-bottom:14px">
+        <div class="card card-body" style="border-left:4px solid #4f46e5;padding:12px 16px">
+            <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--muted)">Due Slips</div>
+            <div style="font-size:22px;font-weight:800;color:#4f46e5;margin-top:2px">{{ number_format($studentsWithDue->count()) }}</div>
+        </div>
+        <div class="card card-body" style="border-left:4px solid #0891b2;padding:12px 16px">
+            <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--muted)">Total Billed</div>
+            <div style="font-size:22px;font-weight:800;color:#0891b2;margin-top:2px">₹{{ number_format((float) $dueDemandTotal, 2) }}</div>
+        </div>
+        <div class="card card-body" style="border-left:4px solid #16a34a;padding:12px 16px">
+            <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--muted)">Paid So Far</div>
+            <div style="font-size:22px;font-weight:800;color:#16a34a;margin-top:2px">₹{{ number_format((float) $duePaidSoFar, 2) }}</div>
+        </div>
+        <div class="card card-body" style="border-left:4px solid #dc2626;padding:12px 16px">
+            <div style="font-size:11px;font-weight:700;text-transform:uppercase;color:var(--muted)">Still Outstanding</div>
+            <div style="font-size:22px;font-weight:800;color:#dc2626;margin-top:2px">₹{{ number_format((float) $dueStillOutstanding, 2) }}</div>
+        </div>
+    </div>
+
     <section class="card card-body" style="margin-bottom:14px">
         <form method="get" action="{{ route('suite.fees.workspace') }}">
             <input type="hidden" name="tab" value="due-history">
@@ -122,18 +164,15 @@
                         @endforeach
                     </select>
                 </label>
-                <label style="font-size:11px;font-weight:700;color:#475569;text-transform:uppercase">SECTION
-                    <select name="section" style="margin-top:4px">
-                        <option value="">-- All Sections --</option>
-                        @foreach(['A', 'B', 'C'] as $sec)
-                            <option value="{{ $sec }}" @selected(request('section') === $sec)>{{ $sec }}</option>
-                        @endforeach
-                    </select>
+                <label style="font-size:11px;font-weight:700;color:#475569;text-transform:uppercase">SEARCH STUDENT
+                    <input type="text" name="q" value="{{ request('q') }}" placeholder="Name or admission..." style="margin-top:4px">
                 </label>
             </div>
             <div class="row-actions" style="margin-top:12px;gap:8px">
                 <button type="submit" class="button" style="background:#4f46e5;color:#fff;min-height:36px;padding:0 16px"><x-erp-icon name="search"/> Filter</button>
-                <a href="{{ route('suite.fees.workspace', ['tab' => 'due-history']) }}" class="button secondary" style="min-height:36px;padding:0 14px">Reset</a>
+                @if(request()->filled('month') || request()->filled('year') || request()->filled('class_id') || request()->filled('q'))
+                    <a href="{{ route('suite.fees.workspace', ['tab' => 'due-history']) }}" class="button secondary" style="min-height:36px;padding:0 14px">Reset</a>
+                @endif
             </div>
         </form>
     </section>
@@ -144,10 +183,7 @@
                 <x-erp-icon name="history"/>
                 <h2 style="margin:0;font-size:15px">Generated Due Slips</h2>
             </div>
-            <div class="row-actions" style="gap:4px">
-                <span class="page-pill active" style="background:#eef2ff;color:#4f46e5;border-color:#c7d2fe"><x-erp-icon name="list"/></span>
-                <span class="page-pill"><x-erp-icon name="grid"/></span>
-            </div>
+            <span class="badge" style="background:#eef2ff;color:#4f46e5">{{ number_format($studentsWithDue->count()) }} slips</span>
         </header>
 
         <x-erp-datatable-toolbar table-id="due-history-table" placeholder="Search due slips..." />
@@ -160,13 +196,12 @@
                         <th>SLIP CODE</th>
                         <th>STUDENT</th>
                         <th>ADMISSION NO</th>
-                        <th>CLASS &amp; SECTION</th>
-                        <th>MONTH</th>
-                        <th>BASIS</th>
-                        <th>PREVIOUS DUE</th>
-                        <th>CURRENT DUE</th>
+                        <th>CLASS</th>
+                        <th>DUE WINDOW</th>
+                        <th>OVERDUE</th>
+                        <th>CURRENT / UPCOMING</th>
                         <th>TOTAL DUE</th>
-                        <th>GENERATED ON</th>
+                        <th style="text-align:right">ACTIONS</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -174,18 +209,34 @@
                         <tr>
                             <td style="color:#64748b">{{ $idx + 1 }}</td>
                             <td><strong>DS-{{ str_pad((string) $st->student_id, 6, '0', STR_PAD_LEFT) }}</strong></td>
-                            <td><a class="text-link" href="{{ route('suite.students.profile', $st->student_id) }}">{{ $st->student_name }}</a></td>
+                            <td>
+                                @if(auth()->user()->hasPermission('module.students'))
+                                    <a class="text-link" href="{{ route('suite.students.profile', $st->student_id) }}">{{ $st->student_name }}</a>
+                                @else
+                                    <strong>{{ $st->student_name }}</strong>
+                                @endif
+                            </td>
                             <td>{{ $st->admission }}</td>
                             <td>{{ $st->class_name ?? '—' }}</td>
-                            <td>{{ $st->min_due ? \Illuminate\Support\Carbon::parse($st->min_due)->format('M Y') : '—' }}</td>
-                            <td><span class="badge gray" style="font-size:10.5px">Till Month</span></td>
-                            <td>₹{{ number_format($st->due_total, 2) }}</td>
-                            <td>₹0.00</td>
-                            <td style="font-weight:700;color:#0f172a">₹{{ number_format($st->due_total, 2) }}</td>
-                            <td style="font-size:12px;color:#64748b">{{ now('Asia/Kolkata')->format('d M Y H:i') }}</td>
+                            <td style="white-space:nowrap;font-size:12px">
+                                {{ $st->min_due ? \Illuminate\Support\Carbon::parse($st->min_due)->format('d M Y') : '—' }}
+                                @if($st->max_due && $st->max_due !== $st->min_due)
+                                    <small style="display:block;color:var(--muted);font-size:10.5px">to {{ \Illuminate\Support\Carbon::parse($st->max_due)->format('d M Y') }}</small>
+                                @endif
+                            </td>
+                            <td style="color:{{ ($st->overdue_due ?? 0) > 0 ? '#dc2626' : '#94a3b8' }}">₹{{ number_format((float) ($st->overdue_due ?? 0), 2) }}</td>
+                            <td style="color:#475569">₹{{ number_format((float) ($st->current_due ?? 0), 2) }}</td>
+                            <td style="font-weight:700;color:#0f172a">₹{{ number_format((float) $st->due_total, 2) }}</td>
+                            <td style="text-align:right;white-space:nowrap">
+                                @if(auth()->user()->hasPermission('records.write'))
+                                    <a class="button" style="background:#4f46e5;color:#fff;min-height:28px;padding:3px 10px;font-size:11px" href="{{ route('suite.fees.workspace', ['tab' => 'collect', 'student_id' => $st->student_id]) }}">Collect</a>
+                                @else
+                                    <span style="color:var(--muted);font-size:11.5px">Read-only</span>
+                                @endif
+                            </td>
                         </tr>
                     @empty
-                        <tr><td colspan="11" class="empty">No generated due slips found.</td></tr>
+                        <tr><td colspan="10" class="empty">No due slips found for the selected filters.</td></tr>
                     @endforelse
                 </tbody>
             </table>
@@ -193,28 +244,31 @@
     </section>
 
 @elseif($tab === 'audit')
+    @php
+        $auditClean = ($auditSummary['missing_paid_at_count'] ?? 0) === 0 && ($auditSummary['orphan_count'] ?? 0) === 0;
+    @endphp
     <div style="display:flex;align-items:center;gap:10px;margin-bottom:4px">
         <x-erp-icon name="shield"/>
         <h2 style="margin:0;font-size:20px;font-weight:700;color:#0f172a">Fee Data Integrity Audit</h2>
     </div>
-    <p style="color:var(--muted);margin:0 0 14px;font-size:12.5px">Compares the tamper-proof audit trail against the live receipts table</p>
+    <p style="color:var(--muted);margin:0 0 14px;font-size:12.5px">Live integrity check comparing active fee receipts, payment timestamps, reversals, and student linkage against the activity trail.</p>
 
     <div class="due-kpi-5" style="grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:16px">
         <div class="due-kpi" style="background:linear-gradient(135deg,#22c55e,#16a34a)">
-            <div><strong style="font-size:22px">ON</strong><span>Database Delete Protection</span></div>
-            <span style="opacity:.35"><x-erp-icon name="shield"/></span>
-        </div>
-        <div class="due-kpi" style="background:linear-gradient(135deg,#22c55e,#16a34a)">
-            <div><strong style="font-size:22px">0</strong><span>Lost Receipts (total ₹0.00)</span></div>
+            <div><strong style="font-size:22px">{{ number_format($auditSummary['paid_count'] ?? 0) }}</strong><span>Paid Receipts (₹{{ number_format((float) ($auditSummary['paid_total'] ?? 0), 2) }})</span></div>
             <span style="opacity:.35"><x-erp-icon name="receipt"/></span>
         </div>
-        <div class="due-kpi" style="background:linear-gradient(135deg,#22c55e,#16a34a)">
-            <div><strong style="font-size:22px">0</strong><span>Pending Re-entry (₹0.00)</span></div>
+        <div class="due-kpi" style="background:linear-gradient(135deg,{{ ($auditSummary['missing_paid_at_count'] ?? 0) > 0 ? '#f59e0b,#d97706' : '#22c55e,#16a34a' }})">
+            <div><strong style="font-size:22px">{{ number_format($auditSummary['missing_paid_at_count'] ?? 0) }}</strong><span>Missing Paid Date (₹{{ number_format((float) ($auditSummary['missing_paid_at_total'] ?? 0), 2) }})</span></div>
+            <span style="opacity:.35"><x-erp-icon name="calendar"/></span>
+        </div>
+        <div class="due-kpi" style="background:linear-gradient(135deg,#3b82f6,#2563eb)">
+            <div><strong style="font-size:22px">{{ number_format($auditSummary['reverted_count'] ?? 0) }}</strong><span>Reversed / Re-opened Items</span></div>
             <span style="opacity:.35"><x-erp-icon name="history"/></span>
         </div>
-        <div class="due-kpi" style="background:linear-gradient(135deg,#22c55e,#16a34a)">
-            <div><strong style="font-size:22px">0</strong><span>Orphan Journal Vouchers (₹0.00)</span></div>
-            <span style="opacity:.35"><x-erp-icon name="wallet"/></span>
+        <div class="due-kpi" style="background:linear-gradient(135deg,{{ ($auditSummary['orphan_count'] ?? 0) > 0 ? '#ef4444,#dc2626' : '#22c55e,#16a34a' }})">
+            <div><strong style="font-size:22px">{{ number_format($auditSummary['orphan_count'] ?? 0) }}</strong><span>Deleted-Student Fees (₹{{ number_format((float) ($auditSummary['orphan_total'] ?? 0), 2) }})</span></div>
+            <span style="opacity:.35"><x-erp-icon name="shield"/></span>
         </div>
     </div>
 
@@ -222,30 +276,45 @@
         <header class="card-header" style="min-height:50px">
             <div style="display:flex;align-items:center;gap:8px">
                 <x-erp-icon name="receipt"/>
-                <h2 style="margin:0;font-size:15px">Lost Receipts Worksheet</h2>
+                <h2 style="margin:0;font-size:15px">Integrity Verification Summary</h2>
             </div>
             <a href="{{ route('erp.export', 'fees') }}" class="button secondary"><x-erp-icon name="download"/> Export CSV</a>
         </header>
         <div class="card-body">
-            <div style="background:#f0fdf4;border:1px solid #bbf7d0;color:#15803d;border-radius:8px;padding:12px 14px;font-size:12.5px;font-weight:600">
-                ✓ No lost receipts detected. All receipts recorded in the audit trail still exist.
-            </div>
+            @if($auditClean)
+                <div style="background:#f0fdf4;border:1px solid #bbf7d0;color:#15803d;border-radius:8px;padding:12px 14px;font-size:12.5px;font-weight:600">
+                    ✓ All {{ number_format($auditSummary['paid_count'] ?? 0) }} paid receipt(s) have valid payment timestamps and active student linkage.
+                </div>
+            @else
+                <div style="background:#fffbeb;border:1px solid #fde68a;color:#92400e;border-radius:8px;padding:12px 14px;font-size:12.5px;line-height:1.55">
+                    <strong>Attention Required:</strong>
+                    @if(($auditSummary['missing_paid_at_count'] ?? 0) > 0)
+                        <div>• {{ $auditSummary['missing_paid_at_count'] }} legacy paid item(s) (₹{{ number_format((float) $auditSummary['missing_paid_at_total'], 2) }}) are missing a <code>paid_at</code> timestamp.</div>
+                    @endif
+                    @if(($auditSummary['orphan_count'] ?? 0) > 0)
+                        <div>• {{ $auditSummary['orphan_count'] }} fee record(s) (₹{{ number_format((float) $auditSummary['orphan_total'], 2) }}) belong to soft-deleted or missing students (excluded from active totals).</div>
+                    @endif
+                </div>
+            @endif
         </div>
     </section>
 
-    <p style="font-size:12px;color:#64748b;margin:0 0 16px">
-        ⓘ This audit compares the tamper-proof audit trail against the live receipts table, so it also detects any <em>future</em> incident automatically — a healthy system shows all cards green. Full technical background: <code style="color:#be185d">FEE_RECEIPT_DATA_LOSS_REPORT.md</code>.
-    </p>
-
     <section class="card">
-        <header class="card-header" style="min-height:50px"><div><h2 style="margin:0;font-size:15px">Recent Fee Activity Trail</h2></div></header>
+        <header class="card-header" style="min-height:50px">
+            <div style="display:flex;align-items:center;gap:8px">
+                <x-erp-icon name="history"/>
+                <h2 style="margin:0;font-size:15px">Recent Fee Activity Trail</h2>
+            </div>
+            <span class="badge" style="background:#eef2ff;color:#4f46e5">{{ number_format($auditLogs->count()) }} events</span>
+        </header>
+        <x-erp-datatable-toolbar table-id="fee-audit-table" placeholder="Search activity trail..." />
         <div class="table-wrap">
-            <table>
+            <table id="fee-audit-table">
                 <thead><tr><th>Time</th><th>Actor</th><th>Event</th></tr></thead>
                 <tbody>
                     @forelse($auditLogs as $al)
                         <tr>
-                            <td>{{ \Illuminate\Support\Carbon::parse($al->created_at)->format('d M Y, h:i A') }}</td>
+                            <td style="white-space:nowrap">{{ \Illuminate\Support\Carbon::parse($al->created_at)->format('d M Y, h:i A') }}</td>
                             <td><strong>{{ $al->actor }}</strong></td>
                             <td>{{ $al->event }}</td>
                         </tr>

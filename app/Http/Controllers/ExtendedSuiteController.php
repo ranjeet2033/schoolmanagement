@@ -1219,6 +1219,12 @@ class ExtendedSuiteController extends Controller
         $dueFilter = $request->query('due_filter', 'all');
         $historyMonth = trim((string) $request->query('month', ''));
         $historyYear = $request->integer('year');
+        $monthMap = [
+            'january' => 1, 'february' => 2, 'march' => 3, 'april' => 4,
+            'may' => 5, 'june' => 6, 'july' => 7, 'august' => 8,
+            'september' => 9, 'october' => 10, 'november' => 11, 'december' => 12,
+        ];
+        $historyMonthNum = $monthMap[strtolower($historyMonth)] ?? null;
         $studentsWithDueQuery = $scopeFees(DB::table('fees')
             ->join('students', 'students.id', '=', 'fees.student_id')
             ->leftJoin('classes', 'classes.id', '=', 'students.class_id')
@@ -1228,11 +1234,11 @@ class ExtendedSuiteController extends Controller
             ->when($dueFilter === 'overdue', fn ($qr) => $qr->whereDate('fees.day', '<', $today))
             ->when($dueFilter === 'month', fn ($qr) => $qr->whereMonth('fees.day', now('Asia/Kolkata')->month)->whereYear('fees.day', now('Asia/Kolkata')->year))
             ->when($dueFilter === 'week', fn ($qr) => $qr->whereBetween('fees.day', [$today, now('Asia/Kolkata')->addDays(7)->toDateString()]))
-            ->when($tab === 'due-history' && $historyMonth !== '', fn ($qr) => $qr->whereMonth('fees.day', \Illuminate\Support\Carbon::parse("1 {$historyMonth}")->month))
+            ->when($tab === 'due-history' && $historyMonthNum !== null, fn ($qr) => $qr->whereMonth('fees.day', $historyMonthNum))
             ->when($tab === 'due-history' && $historyYear > 0, fn ($qr) => $qr->whereYear('fees.day', $historyYear))
             ->when($classFilter > 0, fn ($qr) => $qr->where('students.class_id', $classFilter))
             ->when($q !== '', fn ($qr) => $qr->where(fn ($sub) => $sub->whereLike('students.name', "%{$q}%")->orWhereLike('students.admission', "%{$q}%")))
-            ->selectRaw("students.id as student_id, students.name as student_name, students.admission, students.guardian, students.phone, classes.name as class_name, COUNT(fees.id) as fee_groups_count, MIN(fees.day) as min_due, MAX(fees.day) as max_due, SUM({$netPaySql}) as due_total")
+            ->selectRaw("students.id as student_id, students.name as student_name, students.admission, students.guardian, students.phone, classes.name as class_name, COUNT(fees.id) as fee_groups_count, MIN(fees.day) as min_due, MAX(fees.day) as max_due, SUM({$netPaySql}) as due_total, SUM(CASE WHEN DATE(fees.day) < ? THEN {$netPaySql} ELSE 0 END) as overdue_due, SUM(CASE WHEN DATE(fees.day) >= ? THEN {$netPaySql} ELSE 0 END) as current_due", [$today, $today])
             ->groupBy('students.id', 'students.name', 'students.admission', 'students.guardian', 'students.phone', 'classes.name')
             ->orderByDesc('due_total');
         $studentsWithDue = $studentsWithDueQuery->get();
@@ -1266,10 +1272,32 @@ class ExtendedSuiteController extends Controller
         $lateFineRules = DB::table('late_fine_rules')->when($sid, fn ($qr) => $qr->where('school_id', $sid))->get();
         $auditLogs = DB::table('erp_activity')
             ->when($sid, fn ($qr) => $qr->where('school_id', $sid))
-            ->where(fn ($qr) => $qr->whereLike('event', '%Fee%')->orWhereLike('event', '%fee%'))
+            ->where(fn ($qr) => $qr
+                ->whereLike('event', '%Fee%')
+                ->orWhereLike('event', '%fee%')
+                ->orWhereLike('event', '%discount%')
+                ->orWhereLike('event', '%Unassign%')
+                ->orWhereLike('event', '%Revert%')
+                ->orWhereLike('event', '%Collect%'))
             ->latest('id')
-            ->limit(25)
+            ->limit(50)
             ->get();
+
+        $orphanFeesQuery = DB::table('fees')
+            ->leftJoin('students', 'students.id', '=', 'fees.student_id')
+            ->when($sid, fn ($qr) => $qr->where('fees.school_id', $sid))
+            ->where(fn ($qr) => $qr->whereNull('students.id')->orWhereNotNull('students.deleted_at'));
+
+        $auditSummary = [
+            'paid_count' => (int) (clone $baseFees)->where('fees.status', 'Paid')->count(),
+            'paid_total' => (float) ((clone $baseFees)->where('fees.status', 'Paid')->selectRaw("COALESCE(SUM({$collectedSql}), 0) as agg")->value('agg') ?? 0),
+            'missing_paid_at_count' => (int) (clone $baseFees)->where('fees.status', 'Paid')->whereNull('fees.paid_at')->count(),
+            'missing_paid_at_total' => (float) ((clone $baseFees)->where('fees.status', 'Paid')->whereNull('fees.paid_at')->selectRaw("COALESCE(SUM({$collectedSql}), 0) as agg")->value('agg') ?? 0),
+            'reverted_count' => (int) (clone $baseFees)->whereNotNull('fees.reverted_at')->count(),
+            'orphan_count' => (int) (clone $orphanFeesQuery)->count(),
+            'orphan_total' => (float) ((clone $orphanFeesQuery)->selectRaw('COALESCE(SUM(fees.amount), 0) as agg')->value('agg') ?? 0),
+            'events_count' => (int) $auditLogs->count(),
+        ];
 
         $challanStats = [
             'pending' => (int) (clone $baseFees)->where('fees.status', 'Pending')->count(),
@@ -1347,15 +1375,48 @@ class ExtendedSuiteController extends Controller
             ->limit(25)
             ->get();
 
+        $slipMonth = (string) $request->query('month', now('Asia/Kolkata')->format('F'));
+        $slipYear = (int) $request->query('year', (int) now('Asia/Kolkata')->format('Y'));
+        if ($slipYear < 2000 || $slipYear > 2100) {
+            $slipYear = (int) now('Asia/Kolkata')->format('Y');
+        }
+        $slipBasis = (string) $request->query('basis', 'Full Outstanding (all unpaid)');
+        try {
+            $slipCutoffDate = \Illuminate\Support\Carbon::parse("1 {$slipMonth} {$slipYear}")->endOfMonth()->toDateString();
+        } catch (\Throwable $e) {
+            $slipMonth = now('Asia/Kolkata')->format('F');
+            $slipCutoffDate = now('Asia/Kolkata')->endOfMonth()->toDateString();
+        }
+
+        $slipDueByClass = DB::table('fees')
+            ->join('students', 'students.id', '=', 'fees.student_id')
+            ->whereNull('students.deleted_at')
+            ->whereNotIn('students.status', ['Archived', 'Inactive'])
+            ->when($sid, fn ($qr) => $qr->where('fees.school_id', $sid))
+            ->where('fees.status', 'Pending')
+            ->when($slipBasis === 'Till Selected Month', fn ($qr) => $qr->whereDate('fees.day', '<=', $slipCutoffDate))
+            ->selectRaw("students.class_id, COUNT(DISTINCT fees.student_id) as due_students_count, COALESCE(SUM({$netPaySql}), 0) as due_amount")
+            ->groupBy('students.class_id')
+            ->get()
+            ->keyBy('class_id');
+
         $classSlipGroups = DB::table('classes')
             ->leftJoin('students', function ($j) {
-                $j->on('students.class_id', '=', 'classes.id')->whereNull('students.deleted_at');
+                $j->on('students.class_id', '=', 'classes.id')
+                    ->whereNull('students.deleted_at')
+                    ->whereNotIn('students.status', ['Archived', 'Inactive']);
             })
             ->when($sid, fn ($qr) => $qr->where('classes.school_id', $sid))
             ->selectRaw('classes.id, classes.name, COUNT(students.id) as student_count')
             ->groupBy('classes.id', 'classes.name')
             ->orderBy('classes.name')
-            ->get();
+            ->get()
+            ->map(function ($cg) use ($slipDueByClass) {
+                $d = $slipDueByClass->get($cg->id);
+                $cg->due_students_count = (int) ($d->due_students_count ?? 0);
+                $cg->due_amount = (float) ($d->due_amount ?? 0);
+                return $cg;
+            });
 
         $importBatches = DB::table('import_batches')
             ->when($sid, fn ($qr) => $qr->where('school_id', $sid))
@@ -1406,8 +1467,8 @@ class ExtendedSuiteController extends Controller
             'school', 'tab', 'totalAssigned', 'totalCollected', 'totalDue', 'defaultersCount', 'collectedToday', 'collectionPct',
             'trendSeries', 'topDefaulters', 'classBreakdown', 'recentTx', 'classes', 'students',
             'studentsWithDue', 'dueDemandTotal', 'dueDiscountTotal', 'duePaidSoFar', 'dueStillOutstanding',
-            'feeTypesSummary', 'lateFineRules', 'auditLogs', 'allFees', 'challanStats', 'txStats', 'selectedStudent', 'studentFees',
-            'assignClassId', 'assignFeeStatus', 'assignStudents', 'assignStats', 'assignStudentFees', 'assignUnassignLogs', 'classSlipGroups', 'importBatches',
+            'feeTypesSummary', 'lateFineRules', 'auditLogs', 'auditSummary', 'allFees', 'challanStats', 'txStats', 'selectedStudent', 'studentFees',
+            'assignClassId', 'assignFeeStatus', 'assignStudents', 'assignStats', 'assignStudentFees', 'assignUnassignLogs', 'classSlipGroups', 'slipMonth', 'slipYear', 'slipBasis', 'slipCutoffDate', 'importBatches',
             'feeDiscounts', 'selectedDiscountId'
         ));
     }
