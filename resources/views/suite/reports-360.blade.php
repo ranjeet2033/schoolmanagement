@@ -2,7 +2,14 @@
 @section('title', '360° Reports Suite')
 @section('content')
 <div class="page-heading">
-    <div><h1>360° Reports Suite</h1><p>Unified Fees 360, Attendance 360, Transport 360, Staff 360 &amp; Marksheet Register.</p></div>
+    <div>
+        <div class="eyebrow">Analytics &amp; Saved Views</div>
+        <h1>360° Reports Suite</h1>
+        <p>Unified Fees 360, Attendance 360, Transport 360, Staff 360 &amp; Marksheet Register.</p>
+    </div>
+    <div class="heading-actions">
+        <a class="button secondary" href="{{ route('suite.reports-360', array_filter(['tab' => $tab, 'view' => $activeViewId ?? null, 'export' => 'csv'] + ($filters ?? []))) }}"><x-erp-icon name="download" style="width:15px;height:15px"/> Export CSV</a>
+    </div>
 </div>
 
 <div class="subnav-pills">
@@ -10,6 +17,24 @@
         <a class="subnav-pill {{ $tab === $k ? 'active' : '' }}" href="{{ route('suite.reports-360', ['tab' => $k]) }}">{{ $lbl }}</a>
     @endforeach
 </div>
+
+@if($tab === 'fees')
+    @php
+        $r360Paid = $fees->where('status', 'Paid')->sum(fn ($f) => (float) ($f->paid_amount ?? $f->net_amount ?? $f->amount));
+        $r360Pending = $fees->where('status', 'Pending')->sum(fn ($f) => (float) ($f->net_amount ?? $f->amount));
+    @endphp
+    <div class="insights-grid" style="margin-bottom:14px">
+        <div class="card card-body"><small style="color:var(--muted);font-weight:700">MATCHING FEE ITEMS</small><strong style="font-size:20px;margin-top:4px;display:block">{{ number_format($fees->count()) }}</strong></div>
+        <div class="card card-body"><small style="color:#059669;font-weight:700">COLLECTED (NET)</small><strong style="font-size:20px;color:#059669;margin-top:4px;display:block">₹{{ number_format($r360Paid, 2) }}</strong></div>
+        <div class="card card-body"><small style="color:#dc2626;font-weight:700">PENDING (NET)</small><strong style="font-size:20px;color:#dc2626;margin-top:4px;display:block">₹{{ number_format($r360Pending, 2) }}</strong></div>
+    </div>
+@elseif($tab === 'attendance')
+    <div class="insights-grid" style="margin-bottom:14px">
+        <div class="card card-body"><small style="color:var(--muted);font-weight:700">ATTENDANCE LOGS</small><strong style="font-size:20px;margin-top:4px;display:block">{{ number_format($attendance->count()) }}</strong></div>
+        <div class="card card-body"><small style="color:#059669;font-weight:700">PRESENT</small><strong style="font-size:20px;color:#059669;margin-top:4px;display:block">{{ number_format($attendance->where('status', 'Present')->count()) }}</strong></div>
+        <div class="card card-body"><small style="color:#dc2626;font-weight:700">ABSENT</small><strong style="font-size:20px;color:#dc2626;margin-top:4px;display:block">{{ number_format($attendance->where('status', 'Absent')->count()) }}</strong></div>
+    </div>
+@endif
 
 <section class="card card-body" style="margin-bottom:14px">
     <div style="display:flex;justify-content:space-between;align-items:end;gap:12px;flex-wrap:wrap">
@@ -27,6 +52,9 @@
             <label style="font-size:11px;font-weight:700">From<input type="date" name="from" value="{{ $filters['from'] ?? '' }}"></label>
             <label style="font-size:11px;font-weight:700">To<input type="date" name="to" value="{{ $filters['to'] ?? '' }}"></label>
             <button type="submit" class="button secondary">Apply</button>
+            @if(!empty($filters) || !empty($activeViewId))
+                <a class="text-link" href="{{ route('suite.reports-360', ['tab' => $tab]) }}">Reset</a>
+            @endif
         </form>
 
         <form method="post" action="{{ route('suite.reports-360.save-view') }}" style="display:flex;gap:8px;align-items:end">
@@ -53,7 +81,8 @@
         @if($tab === 'fees')
             <table><thead><tr><th>School</th><th>Student</th><th>Fee</th><th>Due Date</th><th>Amount</th><th>Status</th></tr></thead><tbody>
                 @forelse($fees as $f)
-                    <tr><td>{{ $f->school_name }}</td><td>{{ $f->student_name }}</td><td>{{ $f->name }}</td><td>{{ $f->day }}</td><td>₹{{ number_format($f->amount, 2) }}</td><td><span class="status {{ strtolower($f->status) }}">{{ $f->status }}</span></td></tr>
+                    @php $effectiveAmt = $f->status === 'Paid' ? ($f->paid_amount ?? $f->net_amount ?? $f->amount) : ($f->net_amount ?? $f->amount); @endphp
+                    <tr><td>{{ $f->school_name }}</td><td>{{ $f->student_name }}</td><td>{{ $f->name }}</td><td>{{ $f->day }}</td><td>₹{{ number_format((float) $effectiveAmt, 2) }}</td><td><span class="status {{ strtolower($f->status) }}">{{ $f->status }}</span></td></tr>
                 @empty<tr><td colspan="6" class="empty">No fee records.</td></tr>@endforelse
             </tbody></table>
         @elseif($tab === 'attendance')

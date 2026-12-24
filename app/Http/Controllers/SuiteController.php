@@ -147,11 +147,17 @@ class SuiteController extends Controller
     public function canteenPos(Request $request)
     {
         $sid = \App\Support\SchoolContext::resolve();
+        $schools = DB::table('schools')->when($sid, fn ($q) => $q->where('id', $sid))->orderBy('name')->get();
         $wallets = DB::table('canteen_wallets')
             ->join('students', 'students.id', '=', 'canteen_wallets.student_id')
             ->whereNull('students.deleted_at')
             ->when($sid, fn ($q) => $q->where('canteen_wallets.school_id', $sid)->where('students.school_id', $sid))
             ->select('canteen_wallets.*', 'students.name as student_name', 'students.admission')
+            ->orderBy('students.name')
+            ->get();
+        $menuItems = DB::table('canteen_items')
+            ->when($sid, fn ($q) => $q->where('school_id', $sid))
+            ->orderBy('name')
             ->get();
         $orders = DB::table('canteen_orders')
             ->leftJoin('students', 'students.id', '=', 'canteen_orders.student_id')
@@ -163,7 +169,7 @@ class SuiteController extends Controller
             ->whereDate('created_at', now()->toDateString())
             ->sum('total_amount');
 
-        return view('suite.canteen-pos', compact('wallets', 'orders', 'zTotal'));
+        return view('suite.canteen-pos', compact('schools', 'wallets', 'menuItems', 'orders', 'zTotal'));
     }
 
     public function canteenCharge(Request $request)
@@ -626,24 +632,26 @@ class SuiteController extends Controller
         $fees = ($tab === 'fees' && isset($allowedTabs['fees']))
             ? DB::table('fees')->join('students', 'students.id', '=', 'fees.student_id')
                 ->join('schools', 'schools.id', '=', 'fees.school_id')
+                ->whereNull('students.deleted_at')
                 ->when($sid, fn ($q) => $q->where('fees.school_id', $sid))
                 ->when($fq !== '', fn ($q) => $q->where(fn ($sub) => $sub->whereLike('students.name', "%{$fq}%")->orWhereLike('fees.name', "%{$fq}%")))
                 ->when($fStatus !== '', fn ($q) => $q->where('fees.status', $fStatus))
                 ->when($fFrom !== '', fn ($q) => $q->whereDate('fees.day', '>=', $fFrom))
                 ->when($fTo !== '', fn ($q) => $q->whereDate('fees.day', '<=', $fTo))
                 ->select('fees.*', 'students.name as student_name', 'schools.name as school_name')
-                ->latest('fees.id')->limit(50)->get()
+                ->latest('fees.id')->limit(100)->get()
             : collect();
 
         $attendance = ($tab === 'attendance' && isset($allowedTabs['attendance']))
             ? DB::table('attendance')->join('students', 'students.id', '=', 'attendance.student_id')
+                ->whereNull('students.deleted_at')
                 ->when($sid, fn ($q) => $q->where('attendance.school_id', $sid))
                 ->when($fq !== '', fn ($q) => $q->whereLike('students.name', "%{$fq}%"))
                 ->when($fStatus !== '', fn ($q) => $q->where('attendance.status', $fStatus))
                 ->when($fFrom !== '', fn ($q) => $q->whereDate('attendance.day', '>=', $fFrom))
                 ->when($fTo !== '', fn ($q) => $q->whereDate('attendance.day', '<=', $fTo))
                 ->select('attendance.*', 'students.name as student_name')
-                ->latest('attendance.id')->limit(50)->get()
+                ->latest('attendance.id')->limit(100)->get()
             : collect();
 
         $transport = ($tab === 'transport' && isset($allowedTabs['transport']))
@@ -663,13 +671,43 @@ class SuiteController extends Controller
         $marksheet = ($tab === 'marksheet' && isset($allowedTabs['marksheet']))
             ? DB::table('results')->join('students', 'students.id', '=', 'results.student_id')
                 ->join('exams', 'exams.id', '=', 'results.exam_id')
+                ->whereNull('students.deleted_at')
                 ->when($sid, fn ($q) => $q->where('results.school_id', $sid))
                 ->when($fq !== '', fn ($q) => $q->where(fn ($sub) => $sub->whereLike('students.name', "%{$fq}%")->orWhereLike('exams.name', "%{$fq}%")))
                 ->when($fFrom !== '', fn ($q) => $q->whereDate('exams.day', '>=', $fFrom))
                 ->when($fTo !== '', fn ($q) => $q->whereDate('exams.day', '<=', $fTo))
                 ->select('results.*', 'students.name as student_name', 'exams.name as exam_name', 'exams.maximum')
-                ->orderByDesc('results.marks')->limit(50)->get()
+                ->orderByDesc('results.marks')->limit(100)->get()
             : collect();
+
+        if ($request->query('export') === 'csv') {
+            return response()->streamDownload(function () use ($tab, $fees, $attendance, $transport, $staff, $marksheet) {
+                $out = fopen('php://output', 'w');
+                if ($tab === 'fees') {
+                    fputcsv($out, ['School', 'Student', 'Fee', 'Due Date', 'Amount', 'Status']);
+                    foreach ($fees as $f) {
+                        $amt = $f->status === 'Paid' ? ($f->paid_amount ?? $f->net_amount ?? $f->amount) : ($f->net_amount ?? $f->amount);
+                        fputcsv($out, [$f->school_name, $f->student_name, $f->name, $f->day, number_format((float) $amt, 2, '.', ''), $f->status]);
+                    }
+                } elseif ($tab === 'attendance') {
+                    fputcsv($out, ['Date', 'Student', 'Status']);
+                    foreach ($attendance as $a) fputcsv($out, [$a->day, $a->student_name, $a->status]);
+                } elseif ($tab === 'transport') {
+                    fputcsv($out, ['School', 'Route', 'Vehicle', 'Driver']);
+                    foreach ($transport as $t) fputcsv($out, [$t->school_name, $t->name, $t->vehicle, $t->driver]);
+                } elseif ($tab === 'staff') {
+                    fputcsv($out, ['School', 'Name', 'Email', 'Position']);
+                    foreach ($staff as $s) fputcsv($out, [$s->school_name, $s->name, $s->email, $s->position]);
+                } else {
+                    fputcsv($out, ['Student', 'Exam', 'Marks', 'Max', 'Percent']);
+                    foreach ($marksheet as $m) {
+                        $pct = $m->maximum ? round(($m->marks / $m->maximum) * 100) : 0;
+                        fputcsv($out, [$m->student_name, $m->exam_name, $m->marks, $m->maximum, $pct . '%']);
+                    }
+                }
+                fclose($out);
+            }, "reports-360-{$tab}.csv", ['Content-Type' => 'text/csv']);
+        }
 
         return view('suite.reports-360', compact('tab', 'allowedTabs', 'fees', 'attendance', 'transport', 'staff', 'marksheet', 'savedViews', 'filters', 'activeViewId'));
     }

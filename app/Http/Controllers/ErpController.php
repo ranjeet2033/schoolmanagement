@@ -321,6 +321,9 @@ class ErpController extends Controller
                     : $query->where(fn ($q) => $q->whereIn('sender_name', $participants)->orWhereIn('recipient_name', $participants));
             }
         }
+        if ($module === 'inventory_items' && $request->boolean('low_stock')) {
+            $query->whereColumn('quantity', '<=', 'reorder_level');
+        }
         $search = trim((string) $request->query('q', ''));
         if ($search !== '') {
             $query->where(function ($query) use ($fields, $search) {
@@ -360,7 +363,65 @@ class ErpController extends Controller
                 abort_unless(in_array($ownerId, $linkedIds, true), 403, 'You can only access your own records.');
             }
         }
-        return view('erp.records', compact('module', 'title', 'icon', 'color', 'group', 'fields', 'references', 'records', 'editing'));
+        $inventorySummary = null;
+        if ($module === 'inventory_items') {
+            $sid = $this->scopedSchoolId();
+            $invBase = DB::table('inventory_items')
+                ->when($sid, fn ($q) => $q->where('school_id', $sid))
+                ->when(!$sid && $request->integer('school') > 0, fn ($q) => $q->where('school_id', $request->integer('school')));
+            $inventorySummary = [
+                'total_items' => (clone $invBase)->count(),
+                'low_stock' => (clone $invBase)->whereColumn('quantity', '<=', 'reorder_level')->count(),
+                'out_of_stock' => (clone $invBase)->where('quantity', '<=', 0)->count(),
+                'total_value' => (float) (clone $invBase)->selectRaw('COALESCE(SUM(quantity * unit_cost), 0) as val')->value('val'),
+            ];
+        }
+        return view('erp.records', compact('module', 'title', 'icon', 'color', 'group', 'fields', 'references', 'records', 'editing', 'inventorySummary'));
+    }
+
+    public function adjustInventory(Request $request, int $id)
+    {
+        $this->authorizeModule('inventory_items', true);
+        $data = $request->validate([
+            'direction' => 'required|in:in,out',
+            'delta' => 'required|integer|min:1|max:100000',
+            'note' => 'nullable|string|max:120',
+        ]);
+
+        $item = DB::table('inventory_items')->find($id) ?? abort(404);
+        \App\Support\SchoolContext::enforce((int) $item->school_id);
+
+        $delta = (int) $data['delta'];
+        $outcome = DB::transaction(function () use ($item, $data, $delta) {
+            $locked = DB::table('inventory_items')->where('id', $item->id)->lockForUpdate()->first() ?? abort(404);
+            if ($data['direction'] === 'out') {
+                $updated = DB::table('inventory_items')
+                    ->where('id', $locked->id)
+                    ->where('quantity', '>=', $delta)
+                    ->decrement('quantity', $delta, ['updated_at' => now()]);
+                if ($updated === 0) {
+                    return 'insufficient';
+                }
+            } else {
+                DB::table('inventory_items')
+                    ->where('id', $locked->id)
+                    ->increment('quantity', $delta, ['updated_at' => now()]);
+            }
+
+            $verb = $data['direction'] === 'in' ? 'Restocked +' : 'Issued -';
+            $noteSuffix = !empty($data['note']) ? " ({$data['note']})" : '';
+            \App\Support\ActivityLog::record(
+                "Inventory {$verb}{$delta} on '{$locked->name}'{$noteSuffix}",
+                (int) $locked->school_id
+            );
+            return 'ok';
+        });
+
+        if ($outcome === 'insufficient') {
+            return back()->withErrors(['inventory' => "Insufficient stock for '{$item->name}'."]);
+        }
+
+        return back()->with('status', "Stock updated for '{$item->name}'.");
     }
 
     public function save(Request $request, string $module, ?int $id = null)

@@ -533,25 +533,39 @@ class ExtendedSuiteController extends Controller
     {
         $data = $request->validate([
             'wallet_id' => 'required|exists:canteen_wallets,id',
-            'amount' => 'required|numeric|min:1',
+            'amount' => 'required|numeric|min:1|max:100000',
         ]);
         $wallet = DB::table('canteen_wallets')->find($data['wallet_id']) ?? abort(404);
         \App\Support\SchoolContext::enforce((int) $wallet->school_id);
-        DB::table('canteen_wallets')->where('id', $data['wallet_id'])->increment('balance', $data['amount']);
-        return back()->with('status', "Wallet topped up by ₹{$data['amount']}.");
+        if (($wallet->status ?? 'Active') !== 'Active') {
+            return back()->withErrors(['canteen' => 'Cannot top up an inactive or frozen wallet.']);
+        }
+        $amount = round((float) $data['amount'], 2);
+        DB::transaction(function () use ($wallet, $amount) {
+            DB::table('canteen_wallets')->where('id', $wallet->id)->lockForUpdate()->increment('balance', $amount);
+            \App\Support\ActivityLog::record(
+                "Topped up canteen wallet #{$wallet->id} by ₹" . number_format($amount, 2),
+                (int) $wallet->school_id
+            );
+        });
+        return back()->with('status', 'Wallet topped up by ₹' . number_format($amount, 2) . '.');
     }
 
     public function canteenItemStore(Request $request)
     {
+        if (!$request->filled('school_id') && ($sid = \App\Support\SchoolContext::resolve())) {
+            $request->merge(['school_id' => $sid]);
+        }
         $data = $request->validate([
             'school_id' => 'required|exists:schools,id',
             'name' => 'required|string|max:120',
-            'price' => 'required|numeric|min:1',
-            'stock' => 'required|integer|min:0',
+            'price' => 'required|numeric|min:1|max:10000',
+            'stock' => 'required|integer|min:0|max:100000',
             'supplier' => 'nullable|string|max:120',
         ]);
         \App\Support\SchoolContext::enforce((int) $data['school_id']);
         DB::table('canteen_items')->insert($data + ['created_at' => now(), 'updated_at' => now()]);
+        \App\Support\ActivityLog::record("Added canteen menu item '{$data['name']}' (₹{$data['price']})", (int) $data['school_id']);
         return back()->with('status', "Menu item '{$data['name']}' added.");
     }
 

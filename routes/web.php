@@ -184,6 +184,7 @@ Route::middleware(['auth', 'active.account'])->group(function () {
     });
 
     // Existing Generic ERP CRUD Modules
+    Route::post('/manage/inventory_items/{id}/adjust', [ErpController::class, 'adjustInventory'])->middleware(['permission:module.inventory_items', 'permission:records.write'])->whereNumber('id')->name('erp.inventory.adjust');
     Route::get('/manage/{module}/export', [ErpController::class, 'export'])->name('erp.export');
     Route::get('/manage/{module}', [ErpController::class, 'index'])->name('erp.index');
     Route::post('/manage/{module}', [ErpController::class, 'save'])->name('erp.create');

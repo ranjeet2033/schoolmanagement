@@ -156,4 +156,58 @@ class CanteenWalletOrderAcceptanceTest extends TestCase
         $this->assertEquals(70.0, (float) DB::table('canteen_wallets')->where('id', $this->walletA)->value('balance'));
         $this->assertSame(1, DB::table('canteen_orders')->where('school_id', $this->schoolA)->count());
     }
+
+    public function test_canteen_pos_menu_items_and_wallet_topup_enforce_school_scope_and_active_status(): void
+    {
+        $this->actingAs($this->accountantA);
+
+        // Cross-school menu item denied (403), own-school menu item succeeds
+        $this->post(route('suite.canteen.items.store'), [
+            'school_id' => $this->schoolB,
+            'name' => 'Beta Burger',
+            'price' => 40,
+            'stock' => 10,
+        ])->assertForbidden();
+
+        $this->post(route('suite.canteen.items.store'), [
+            'school_id' => $this->schoolA,
+            'name' => 'Veg Thali',
+            'price' => 60,
+            'stock' => 25,
+        ])->assertRedirect()->assertSessionHasNoErrors();
+
+        $this->assertDatabaseHas('canteen_items', [
+            'school_id' => $this->schoolA,
+            'name' => 'Veg Thali',
+        ]);
+
+        // Top up active School A wallet -> ₹150.00
+        $this->post(route('suite.canteen.topup'), [
+            'wallet_id' => $this->walletA,
+            'amount' => 50,
+        ])->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertEquals(150.0, (float) DB::table('canteen_wallets')->where('id', $this->walletA)->value('balance'));
+
+        // Cross-school top-up denied
+        $this->post(route('suite.canteen.topup'), [
+            'wallet_id' => $this->walletB,
+            'amount' => 50,
+        ])->assertForbidden();
+
+        // Frozen wallet top-up rejected
+        DB::table('canteen_wallets')->where('id', $this->walletA)->update(['status' => 'Frozen']);
+        $this->post(route('suite.canteen.topup'), [
+            'wallet_id' => $this->walletA,
+            'amount' => 50,
+        ])->assertRedirect()->assertSessionHasErrors('canteen');
+        $this->assertEquals(150.0, (float) DB::table('canteen_wallets')->where('id', $this->walletA)->value('balance'));
+
+        // Canteen POS page renders menu item, top-up, and Z-Report
+        $this->get(route('suite.canteen-pos'))
+            ->assertOk()
+            ->assertSee('Counter Billing')
+            ->assertSee('Wallet Top-Up')
+            ->assertSee('Menu Items')
+            ->assertSee('Veg Thali');
+    }
 }

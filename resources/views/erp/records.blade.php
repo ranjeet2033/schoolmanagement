@@ -13,6 +13,15 @@
     </div>
 </div>
 
+@if($module === 'inventory_items' && !empty($inventorySummary))
+<div class="insights-grid" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr));margin-bottom:16px">
+    <div class="card card-body"><small style="color:var(--muted);font-weight:700">TOTAL ITEMS</small><strong style="font-size:20px;margin-top:4px;display:block">{{ number_format($inventorySummary['total_items']) }}</strong></div>
+    <div class="card card-body"><small style="color:#d97706;font-weight:700">LOW STOCK ALERTS</small><strong style="font-size:20px;color:#d97706;margin-top:4px;display:block">{{ number_format($inventorySummary['low_stock']) }}</strong></div>
+    <div class="card card-body"><small style="color:#dc2626;font-weight:700">OUT OF STOCK</small><strong style="font-size:20px;color:#dc2626;margin-top:4px;display:block">{{ number_format($inventorySummary['out_of_stock']) }}</strong></div>
+    <div class="card card-body"><small style="color:#059669;font-weight:700">STOCK VALUE</small><strong style="font-size:20px;color:#059669;margin-top:4px;display:block">₹{{ number_format($inventorySummary['total_value'], 2) }}</strong></div>
+</div>
+@endif
+
 @if(auth()->user()->hasPermission('records.write') && ($editing || request()->boolean('new')))
 <section class="card record-form" id="record-form">
     <header class="card-header"><h2>{{ $editing ? 'Edit record #'.$editing->id : 'Add record' }}</h2><a class="text-link" href="{{ route('erp.index', $module) }}">Cancel</a></header>
@@ -61,7 +70,10 @@
             <select name="school" aria-label="Filter by school"><option value="">All schools</option>@foreach($references['school_id'] as $option)<option value="{{ $option->id }}" @selected(request()->integer('school') === $option->id)>{{ $option->name }}</option>@endforeach</select>
         @endif
         <button class="button secondary">Apply</button>
-        @if(request()->filled('q') || request()->filled('school'))<a class="text-link" href="{{ route('erp.index', $module) }}">Clear</a>@endif
+        @if($module === 'inventory_items')
+            <a class="button {{ request()->boolean('low_stock') ? 'primary' : 'secondary' }}" href="{{ route('erp.index', ['module' => 'inventory_items', 'low_stock' => request()->boolean('low_stock') ? null : 1] + request()->only('q', 'school')) }}">Low Stock Only</a>
+        @endif
+        @if(request()->filled('q') || request()->filled('school') || request()->boolean('low_stock'))<a class="text-link" href="{{ route('erp.index', $module) }}">Clear</a>@endif
     </form>
     <div class="table-wrap"><table><thead><tr>@foreach($fields as [$label])<th scope="col">{{ $label }}</th>@endforeach<th scope="col">Actions</th></tr></thead>
     <tbody>
@@ -78,6 +90,15 @@
             @elseif($field === 'status') <span class="status {{ strtolower($value) }}">{{ $value }}</span>
             @elseif($cleanType === 'time') {{ substr($value, 0, 5) }}
             @elseif($cleanType === 'textarea') <details><summary>{{ Str::limit($value, 55) }}</summary><p class="notice-body">{{ $value }}</p></details>
+            @elseif($module === 'inventory_items' && $field === 'quantity')
+                <strong>{{ $value }}</strong>
+                @if((int) $value <= 0)
+                    <span class="badge rose" style="margin-left:4px">Out of Stock</span>
+                @elseif((int) $value <= (int) ($record->reorder_level ?? 0))
+                    <span class="badge amber" style="margin-left:4px">Low Stock</span>
+                @else
+                    <span class="badge green" style="margin-left:4px">In Stock</span>
+                @endif
             @else {{ $value }}
             @endif
             </td>
@@ -104,6 +125,14 @@
                 @endif
             @endif
             @if(auth()->user()->hasPermission('records.write'))
+                @if($module === 'inventory_items')
+                    <form action="{{ route('erp.inventory.adjust', $record->id) }}" method="post" style="display:inline-flex;gap:4px;align-items:center">
+                        @csrf
+                        <input type="number" name="delta" value="1" min="1" max="10000" style="width:54px;min-height:28px;padding:2px 6px;font-size:12px" aria-label="Quantity delta">
+                        <button type="submit" name="direction" value="in" class="button secondary" style="min-height:28px;padding:2px 8px;font-size:11px">+ In</button>
+                        <button type="submit" name="direction" value="out" class="button secondary" style="min-height:28px;padding:2px 8px;font-size:11px">- Out</button>
+                    </form>
+                @endif
                 <a class="text-link" href="{{ route('erp.index', ['module'=>$module, 'edit'=>$record->id]) }}#record-form">Edit</a>
                 <form action="{{ route('erp.delete', [$module, $record->id]) }}" method="post" data-delete>@csrf @method('delete')<button class="danger-link">Delete</button></form>
             @endif
