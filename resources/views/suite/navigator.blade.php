@@ -100,6 +100,7 @@
         <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--muted);cursor:pointer;white-space:nowrap">
             <input type="checkbox" id="nav-has-records" style="width:15px;height:15px"> Has records only
         </label>
+        <span id="nav-visible-count" class="badge gray">Showing {{ $totalModules }} / {{ $totalModules }}</span>
     </div>
     <div class="cat-pills" style="margin:0">
         <button type="button" class="cat-pill active" data-nav-cat="all" style="border:0;cursor:pointer">All ({{ $totalModules }})</button>
@@ -188,6 +189,8 @@
     const search = document.getElementById('nav-search');
     const hasRec = document.getElementById('nav-has-records');
     const emptyState = document.getElementById('nav-empty-state');
+    const visibleBadge = document.getElementById('nav-visible-count');
+    const totalMods = {{ $totalModules }};
     const resetBtn = document.getElementById('nav-reset-btn');
     let activeCat = 'all';
 
@@ -212,6 +215,7 @@
             grp.hidden = visible === 0;
         });
 
+        if (visibleBadge) visibleBadge.textContent = `Showing ${totalVisible} / ${totalMods}`;
         if (emptyState) emptyState.hidden = totalVisible > 0;
     }
 

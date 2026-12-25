@@ -14,6 +14,13 @@
     </div>
 </div>
 
+<div class="insights-grid" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr));margin-bottom:16px">
+    <div class="card card-body"><small style="color:#059669;font-weight:700">TODAY'S Z-REPORT</small><strong style="font-size:20px;color:#059669;margin-top:4px;display:block">₹{{ number_format($zTotal, 2) }}</strong></div>
+    <div class="card card-body"><small style="color:#4f46e5;font-weight:700">ACTIVE WALLETS</small><strong style="font-size:20px;color:#4f46e5;margin-top:4px;display:block">{{ number_format($wallets->where('status', 'Active')->count()) }}</strong></div>
+    <div class="card card-body"><small style="color:#0891b2;font-weight:700">TOTAL WALLET BALANCE</small><strong style="font-size:20px;color:#0891b2;margin-top:4px;display:block">₹{{ number_format((float) $wallets->sum('balance'), 2) }}</strong></div>
+    <div class="card card-body"><small style="color:var(--muted);font-weight:700">MENU ITEMS</small><strong style="font-size:20px;margin-top:4px;display:block">{{ number_format(count($menuItems ?? [])) }}</strong></div>
+</div>
+
 <div class="grid-sidebar" style="margin-bottom:16px">
     <section class="card">
         <header class="card-header">
@@ -50,7 +57,10 @@
                 <label>Amount (₹) *<input type="number" id="pos-amount-input" step="0.01" name="total_amount" required min="1"></label>
                 <label>Payment Mode<select name="payment_mode"><option value="Campus Wallet">Campus Wallet</option><option value="Cash">Cash</option><option value="UPI">UPI</option></select></label>
             </div>
-            <button type="submit" class="button btn-orange">Charge &amp; Record Order</button>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button type="submit" class="button btn-orange">Charge &amp; Record Order</button>
+                <button type="button" class="button secondary" onclick="document.getElementById('pos-items-input').value='';document.getElementById('pos-amount-input').value='';">Clear Cart</button>
+            </div>
         </form>
         @else
             <div class="card-body"><p class="empty">Read-only access — billing requires write permission.</p></div>
@@ -122,7 +132,7 @@
         <div class="table-wrap">
             <table><thead><tr><th>Item</th><th>Price</th><th>Stock</th></tr></thead><tbody>
                 @forelse($menuItems ?? [] as $mi)
-                    <tr><td><strong>{{ $mi->name }}</strong></td><td>₹{{ number_format((float) $mi->price, 2) }}</td><td>{{ $mi->stock }}</td></tr>
+                    <tr><td><strong>{{ $mi->name }}</strong></td><td>₹{{ number_format((float) $mi->price, 2) }}</td><td><span class="badge {{ (int) $mi->stock > 0 ? 'green' : 'rose' }}">{{ $mi->stock }}</span></td></tr>
                 @empty
                     <tr><td colspan="3" class="empty">No menu items added yet.</td></tr>
                 @endforelse

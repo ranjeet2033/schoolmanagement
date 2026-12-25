@@ -241,16 +241,94 @@ class PlatformController extends Controller
             ? DB::table('notices')->where('school_id', $sid)->latest('id')->limit(5)->get()
             : collect();
 
+        $isTeacher = $user && $user->isTeacher() && !session('impersonating_school_id');
+        $teacherData = [];
+        if ($isTeacher && $sid) {
+            $cleanUserName = trim((string) preg_replace('/\s*\(Teacher\)\s*$/i', '', (string) $user->name));
+            $teacherStaff = DB::table('staff')
+                ->where('school_id', $sid)
+                ->where(function ($q) use ($user, $cleanUserName) {
+                    $q->where('email', $user->email)
+                        ->orWhere('name', $user->name);
+                    if ($cleanUserName !== '') {
+                        $q->orWhere('name', $cleanUserName);
+                    }
+                })
+                ->first();
+            $teacherStaffId = $teacherStaff?->id;
+            $todayDayName = $schoolNow->format('l');
+
+            $teacherData = [
+                'staffId' => $teacherStaffId,
+                'todayDayName' => $todayDayName,
+                'classesCount' => DB::table('classes')->where('school_id', $sid)->count(),
+                'homeworkActiveCount' => DB::table('homework')->where('school_id', $sid)->whereIn('status', ['Assigned', 'Submitted'])->count(),
+                'pendingEvaluationsCount' => DB::table('osm_evaluations')->where('school_id', $sid)->where('status', 'Pending')->count(),
+                'upcomingPtmCount' => DB::table('ptm_meetings')
+                    ->where('school_id', $sid)
+                    ->when($teacherStaffId, fn ($q) => $q->where('staff_id', $teacherStaffId))
+                    ->where('status', 'Scheduled')
+                    ->whereDate('meeting_date', '>=', $today)
+                    ->count(),
+                'unreadChatCount' => DB::table('chat_messages')->where('school_id', $sid)->where('is_read', false)->count(),
+                'todaySchedule' => DB::table('timetable')
+                    ->leftJoin('classes', 'classes.id', '=', 'timetable.class_id')
+                    ->leftJoin('staff', 'staff.id', '=', 'timetable.staff_id')
+                    ->where('timetable.school_id', $sid)
+                    ->where('timetable.day', $todayDayName)
+                    ->when($teacherStaffId, fn ($q) => $q->where('timetable.staff_id', $teacherStaffId))
+                    ->orderBy('timetable.starts')
+                    ->limit(6)
+                    ->get(['timetable.*', 'classes.name as class_name', 'staff.name as teacher_name']),
+                'recentHomework' => DB::table('homework')
+                    ->leftJoin('classes', 'classes.id', '=', 'homework.class_id')
+                    ->where('homework.school_id', $sid)
+                    ->orderByRaw("CASE WHEN homework.status = 'Assigned' THEN 0 WHEN homework.status = 'Submitted' THEN 1 ELSE 2 END")
+                    ->orderBy('homework.due_date')
+                    ->limit(5)
+                    ->get(['homework.*', 'classes.name as class_name']),
+                'upcomingLessonPlans' => DB::table('lesson_plans')
+                    ->leftJoin('classes', 'classes.id', '=', 'lesson_plans.class_id')
+                    ->where('lesson_plans.school_id', $sid)
+                    ->when($teacherStaffId, fn ($q) => $q->where('lesson_plans.staff_id', $teacherStaffId))
+                    ->whereIn('lesson_plans.status', ['Planned', 'In Progress'])
+                    ->orderBy('lesson_plans.plan_date')
+                    ->limit(4)
+                    ->get(['lesson_plans.*', 'classes.name as class_name']),
+                'upcomingLiveClasses' => DB::table('live_classes')
+                    ->leftJoin('classes', 'classes.id', '=', 'live_classes.class_id')
+                    ->where('live_classes.school_id', $sid)
+                    ->when($teacherStaffId, fn ($q) => $q->where('live_classes.staff_id', $teacherStaffId))
+                    ->whereIn('live_classes.status', ['Scheduled', 'Live'])
+                    ->whereDate('live_classes.class_date', '>=', $today)
+                    ->orderBy('live_classes.class_date')
+                    ->orderBy('live_classes.starts_at')
+                    ->limit(4)
+                    ->get(['live_classes.*', 'classes.name as class_name']),
+            ];
+        }
+
         $allQuickActions = [
             ['Collect Fees', 'wallet', '#1e293b', 'module.fees', route('suite.fees.workspace', ['tab' => 'collect']), true],
             ['Student Admission', 'plus', '#d96b6b', 'module.students', route('erp.index', ['module' => 'students', 'new' => 1]), true],
-            ['Student List', 'users', '#0f766e', 'module.students', route('erp.index', 'students')],
             ['Student Attendance', 'check', '#0d9488', 'module.attendance', route('erp.index', 'attendance')],
             ['QR & Biometric', 'activity', '#0284c7', 'module.attendance', route('suite.smart-attendance')],
+            ['Homework', 'book', '#f59e0b', 'module.homework', route('erp.index', 'homework')],
+            ['Lesson Planner', 'calendar', '#0f766e', 'module.lesson_plans', route('erp.index', 'lesson_plans')],
+            ['Timetable', 'calendar', '#2563eb', 'module.timetable', route('erp.index', 'timetable')],
+            ['Study Center', 'file', '#7c3aed', 'module.study_materials', route('erp.index', 'study_materials')],
+            ['Exams & Results', 'file', '#1e293b', 'module.exams', route('erp.index', 'exams')],
+            ['Online Exams (CBT)', 'check', '#4f46e5', 'module.online_exams', route('erp.index', 'online_exams')],
+            ['Online Courses', 'book', '#0284c7', 'module.online_courses', route('erp.index', 'online_courses')],
+            ['Live Classes', 'globe', '#e11d48', 'module.live_classes', route('erp.index', 'live_classes')],
+            ['Digital Evaluation', 'file', '#d97706', 'module.osm_evaluations', route('erp.index', 'osm_evaluations')],
+            ['Holistic Progress', 'badge', '#6d28d9', 'module.results', route('suite.hpc')],
+            ['PTM Meetings', 'users', '#15803d', 'module.ptm_meetings', route('erp.index', 'ptm_meetings')],
+            ['Student Chat', 'mail', '#0891b2', 'module.chat_messages', route('erp.index', 'chat_messages')],
+            ['Student List', 'users', '#0f766e', 'module.students', route('erp.index', 'students')],
             ['Classes', 'school', '#4c1d95', 'module.classes', route('erp.index', 'classes')],
             ['Staff Directory', 'user', '#7f1d1d', 'module.staff', route('erp.index', 'staff')],
-            ['Homework', 'book', '#f59e0b', 'module.homework', route('erp.index', 'homework')],
-            ['Exams & Results', 'file', '#1e293b', 'module.exams', route('erp.index', 'exams')],
+            ['Notices', 'bell', '#e11d48', 'module.notices', route('erp.index', 'notices')],
             ['Library Issues', 'book', '#0f766e', 'module.library', route('suite.library-issues')],
             ['Transport Boarding', 'bus', '#d96b6b', 'module.transport', route('suite.transport-boarding')],
             ['Hostel Beds', 'school', '#4c1d95', 'module.hostels', route('suite.hostel-allocations')],
@@ -258,7 +336,7 @@ class PlatformController extends Controller
             ['Certificates', 'badge', '#7f1d1d', 'module.results', route('suite.certificates')],
             ['ID Cards', 'user', '#0f766e', 'module.students', route('suite.id-cards')],
             ['Lead Management', 'users', '#1e293b', 'module.leads', route('erp.index', 'leads')],
-            ['Front Office', 'grid', '#7f1d95', 'module.front_office', route('erp.index', 'front_office')],
+            ['Front Office', 'grid', '#7f1d1d', 'module.front_office', route('erp.index', 'front_office')],
             ['Accounts & Finance', 'chart', '#0d9488', 'module.accounts_ledger', route('erp.index', 'accounts_ledger')],
             ['360° Reports', 'chart', '#4c1d95', 'reports.view', route('suite.reports-360')],
             ['School Website', 'globe', '#1e293b', 'module.school_pages', $school?->subdomain ? route('public.website', $school->subdomain) : route('erp.index', 'school_pages')],
@@ -270,7 +348,7 @@ class PlatformController extends Controller
         ));
 
         return view('erp.school-dashboard', compact(
-            'school', 'studentsCount', 'staffCount', 'attPresent', 'attTotal',
+            'school', 'schoolTz', 'isTeacher', 'teacherData', 'studentsCount', 'staffCount', 'attPresent', 'attTotal',
             'collectedFees', 'dueFees', 'incomeTotal', 'leavesCount', 'capacityPct',
             'financialSeries', 'liveProtocol', 'upcomingEvents', 'birthdays', 'dobAvailable', 'officialNotices', 'quickActions'
         ));

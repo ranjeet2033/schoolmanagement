@@ -255,20 +255,38 @@ class SuiteController extends Controller
         $sid = \App\Support\SchoolContext::resolve($user);
         $linkedIds = $user?->linkedStudentIds();
 
-        $type = $request->query('type', 'students');
+        $type = $request->query('type') === 'staff' ? 'staff' : 'students';
         if ($type === 'staff') {
             abort_unless($user && !$user->isStudentParent() && $user->hasPermission('module.staff'), 403);
         }
+
+        $q = trim((string) $request->query('q', ''));
+        $classId = $request->integer('class_id');
+        $position = trim((string) $request->query('position', ''));
+
         $schools = DB::table('schools')
-            ->when($sid, fn ($q) => $q->where('id', $sid))
+            ->when($sid, fn ($qr) => $qr->where('id', $sid))
             ->orderBy('name')->get()->keyBy('id');
+
+        $classes = $type === 'students'
+            ? DB::table('classes')->when($sid, fn ($qr) => $qr->where('school_id', $sid))->orderBy('name')->get()
+            : collect();
+        $classMap = $classes->keyBy('id');
+
         $records = $type === 'staff'
-            ? DB::table('staff')->when($sid, fn ($q) => $q->where('school_id', $sid))->orderBy('name')->limit(30)->get()
+            ? DB::table('staff')
+                ->when($sid, fn ($qr) => $qr->where('school_id', $sid))
+                ->when($position !== '' && in_array($position, ['Teacher', 'Administrator', 'Accountant', 'Support'], true), fn ($qr) => $qr->where('position', $position))
+                ->when($q !== '', fn ($qr) => $qr->where(fn ($sub) => $sub->whereLike('name', "%{$q}%")->orWhereLike('email', "%{$q}%")))
+                ->orderBy('name')->limit(30)->get()
             : DB::table('students')
-                ->when($sid, fn ($q) => $q->where('school_id', $sid))
-                ->when($linkedIds !== null, fn ($q) => empty($linkedIds) ? $q->whereRaw('1 = 0') : $q->whereIn('id', $linkedIds))
+                ->when($sid, fn ($qr) => $qr->where('school_id', $sid))
+                ->when($linkedIds !== null, fn ($qr) => empty($linkedIds) ? $qr->whereRaw('1 = 0') : $qr->whereIn('id', $linkedIds))
+                ->when($classId > 0, fn ($qr) => $qr->where('class_id', $classId))
+                ->when($q !== '', fn ($qr) => $qr->where(fn ($sub) => $sub->whereLike('name', "%{$q}%")->orWhereLike('admission', "%{$q}%")->orWhereLike('guardian', "%{$q}%")))
                 ->whereNull('deleted_at')->orderBy('name')->limit(30)->get();
-        return view('suite.id-cards', compact('type', 'schools', 'records'));
+
+        return view('suite.id-cards', compact('type', 'schools', 'classes', 'classMap', 'records', 'q', 'classId', 'position'));
     }
 
     public function aiAssistant(Request $request)
@@ -281,62 +299,96 @@ class SuiteController extends Controller
         $canStaff = $user && $user->hasPermission('module.staff');
         $canFees = $user && $user->hasPermission('module.fees');
         $canAttendance = $user && $user->hasPermission('module.attendance');
+        $canExams = $user && $user->hasPermission('module.exams');
+        $canLibrary = $user && $user->hasPermission('module.library');
+        $canTransport = $user && $user->hasPermission('module.transport');
 
         $scopeLabel = $sid
             ? (DB::table('schools')->where('id', $sid)->value('name') ?? 'your school')
             : 'all schools';
 
+        $schools = $sid ? 1 : DB::table('schools')->count();
+
+        $students = $canStudents
+            ? DB::table('students')
+                ->when($sid, fn ($q) => $q->where('school_id', $sid))
+                ->when($linkedIds !== null, fn ($q) => empty($linkedIds) ? $q->whereRaw('1 = 0') : $q->whereIn('id', $linkedIds))
+                ->whereNull('deleted_at')
+                ->count()
+            : null;
+
+        $staff = $canStaff
+            ? DB::table('staff')->when($sid, fn ($q) => $q->where('school_id', $sid))->count()
+            : null;
+
+        $paidFees = null;
+        $dueFees = null;
+        if ($canFees) {
+            $collectedSql = \App\Support\FeeDiscountHelper::collectedSql('fees');
+            $netPaySql = \App\Support\FeeDiscountHelper::netPayableSql('fees');
+            $feeBase = DB::table('fees')
+                ->join('students', 'students.id', '=', 'fees.student_id')
+                ->whereNull('students.deleted_at')
+                ->when($sid, fn ($q) => $q->where('fees.school_id', $sid))
+                ->when($linkedIds !== null, fn ($q) => empty($linkedIds) ? $q->whereRaw('1 = 0') : $q->whereIn('fees.student_id', $linkedIds));
+            $paidFees = (float) ((clone $feeBase)->where('fees.status', 'Paid')->selectRaw("COALESCE(SUM({$collectedSql}), 0) as agg")->value('agg') ?? 0);
+            $dueFees = (float) ((clone $feeBase)->where('fees.status', 'Pending')->selectRaw("COALESCE(SUM({$netPaySql}), 0) as agg")->value('agg') ?? 0);
+        }
+
+        $presentToday = $canAttendance
+            ? DB::table('attendance')
+                ->join('students', 'students.id', '=', 'attendance.student_id')
+                ->whereNull('students.deleted_at')
+                ->when($sid, fn ($q) => $q->where('attendance.school_id', $sid))
+                ->when($linkedIds !== null, fn ($q) => empty($linkedIds) ? $q->whereRaw('1 = 0') : $q->whereIn('attendance.student_id', $linkedIds))
+                ->where('attendance.day', today('Asia/Kolkata')->toDateString())
+                ->where('attendance.status', 'Present')
+                ->count()
+            : null;
+
+        $kbArticles = DB::table('kb_articles')
+            ->when($sid, fn ($q) => $q->where(fn ($sub) => $sub->where('school_id', $sid)->orWhereNull('school_id')))
+            ->where('status', 'Published')
+            ->latest('id')
+            ->limit(12)
+            ->get();
+
         $prompt = trim((string) $request->input('prompt', ''));
         $answer = null;
         if ($prompt !== '') {
             $lower = strtolower($prompt);
-            $schools = $sid ? 1 : DB::table('schools')->count();
-
-            $students = $canStudents
-                ? DB::table('students')
-                    ->when($sid, fn ($q) => $q->where('school_id', $sid))
-                    ->when($linkedIds !== null, fn ($q) => empty($linkedIds) ? $q->whereRaw('1 = 0') : $q->whereIn('id', $linkedIds))
-                    ->whereNull('deleted_at')
-                    ->count()
-                : null;
-
-            $staff = $canStaff
-                ? DB::table('staff')->when($sid, fn ($q) => $q->where('school_id', $sid))->count()
-                : null;
-
-            $paidFees = $canFees
-                ? (float) DB::table('fees')
-                    ->when($sid, fn ($q) => $q->where('school_id', $sid))
-                    ->when($linkedIds !== null, fn ($q) => empty($linkedIds) ? $q->whereRaw('1 = 0') : $q->whereIn('student_id', $linkedIds))
-                    ->where('status', 'Paid')
-                    ->sum('amount')
-                : null;
-
-            $dueFees = $canFees
-                ? (float) DB::table('fees')
-                    ->when($sid, fn ($q) => $q->where('school_id', $sid))
-                    ->when($linkedIds !== null, fn ($q) => empty($linkedIds) ? $q->whereRaw('1 = 0') : $q->whereIn('student_id', $linkedIds))
-                    ->where('status', 'Pending')
-                    ->sum('amount')
-                : null;
-
-            $presentToday = $canAttendance
-                ? DB::table('attendance')
-                    ->when($sid, fn ($q) => $q->where('school_id', $sid))
-                    ->when($linkedIds !== null, fn ($q) => empty($linkedIds) ? $q->whereRaw('1 = 0') : $q->whereIn('student_id', $linkedIds))
-                    ->where('day', today('Asia/Kolkata')->toDateString())
-                    ->where('status', 'Present')
-                    ->count()
-                : null;
 
             if (str_contains($lower, 'fee') || str_contains($lower, 'due') || str_contains($lower, 'revenue')) {
                 $answer = $canFees
-                    ? "Grounded Fee Summary: ₹".number_format($paidFees, 2)." collected, with ₹".number_format($dueFees, 2)." currently pending ({$scopeLabel})."
+                    ? 'Grounded Fee Summary: ₹'.number_format($paidFees, 2).' collected, with ₹'.number_format($dueFees, 2)." currently pending ({$scopeLabel})."
                     : 'Fee data is not accessible for your role.';
             } elseif (str_contains($lower, 'attend') || str_contains($lower, 'present')) {
                 $answer = $canAttendance
                     ? "Today's Attendance: {$presentToday} students marked Present ({$scopeLabel})."
                     : 'Attendance data is not accessible for your role.';
+            } elseif (str_contains($lower, 'exam')) {
+                if ($canExams) {
+                    $upcomingExams = DB::table('exams')
+                        ->when($sid, fn ($q) => $q->where('school_id', $sid))
+                        ->whereDate('day', '>=', today('Asia/Kolkata')->toDateString())
+                        ->count();
+                    $answer = "Upcoming Exams: {$upcomingExams} scheduled exam(s) from today onward ({$scopeLabel}).";
+                } else {
+                    $answer = 'Exam schedule data is not accessible for your role.';
+                }
+            } elseif (str_contains($lower, 'library') || str_contains($lower, 'book') || str_contains($lower, 'transport') || str_contains($lower, 'bus')) {
+                $parts = [];
+                if ($canLibrary) {
+                    $booksCount = DB::table('library')->when($sid, fn ($q) => $q->where('school_id', $sid))->count();
+                    $parts[] = "{$booksCount} library book title(s)";
+                }
+                if ($canTransport) {
+                    $routesCount = DB::table('transport')->when($sid, fn ($q) => $q->where('school_id', $sid))->count();
+                    $parts[] = "{$routesCount} transport route(s)";
+                }
+                $answer = !empty($parts)
+                    ? 'Campus Facilities: '.implode(' and ', $parts)." ({$scopeLabel})."
+                    : 'Library and transport data are not accessible for your role.';
             } elseif (str_contains($lower, 'student') || str_contains($lower, 'staff')) {
                 $parts = [];
                 if ($canStudents) $parts[] = "{$students} active students";
@@ -345,25 +397,48 @@ class SuiteController extends Controller
                     ? 'Directory Count: '.implode(' and ', $parts)." ({$scopeLabel})."
                     : 'Directory data is not accessible for your role.';
             } else {
-                $parts = [$sid ? $scopeLabel : "{$schools} schools"];
-                if ($canStudents) $parts[] = "{$students} students";
-                if ($canStaff) $parts[] = "{$staff} staff";
-                if ($canFees) $parts[] = '₹'.number_format($paidFees, 2).' fees collected, ₹'.number_format($dueFees, 2).' pending';
-                $answer = 'Snapshot: '.implode(', ', $parts).'.';
+                $kbHit = $kbArticles->first(fn ($kb) => str_contains(strtolower($kb->name.' '.$kb->answer.' '.$kb->category), $lower));
+                if ($kbHit) {
+                    $answer = "FAQ ({$kbHit->category}): {$kbHit->name} — {$kbHit->answer}";
+                } else {
+                    $parts = [$sid ? $scopeLabel : "{$schools} schools"];
+                    if ($canStudents) $parts[] = "{$students} students";
+                    if ($canStaff) $parts[] = "{$staff} staff";
+                    if ($canFees) $parts[] = '₹'.number_format($paidFees, 2).' fees collected, ₹'.number_format($dueFees, 2).' pending';
+                    $answer = 'Snapshot: '.implode(', ', $parts).'.';
+                }
             }
         }
-        $kbArticles = DB::table('kb_articles')
-            ->when($sid, fn ($q) => $q->where('school_id', $sid))
-            ->where('status', 'Published')
-            ->latest('id')
-            ->limit(8)
-            ->get();
-        return view('suite.ai-assistant', compact('prompt', 'answer', 'kbArticles'));
+
+        $stats = [
+            'scope' => $scopeLabel,
+            'students' => $students,
+            'staff' => $staff,
+            'paid_fees' => $paidFees,
+            'due_fees' => $dueFees,
+            'present_today' => $presentToday,
+            'faqs' => $kbArticles->count(),
+        ];
+
+        return view('suite.ai-assistant', compact('prompt', 'answer', 'kbArticles', 'stats'));
     }
 
     public function appsCenter()
     {
-        return view('suite.apps-center');
+        $user = Auth::user();
+        $sid = \App\Support\SchoolContext::resolve($user);
+
+        $biometricCount = ($user && $user->hasPermission('module.biometric_devices'))
+            ? DB::table('biometric_devices')->when($sid, fn ($q) => $q->where('school_id', $sid))->count()
+            : null;
+        $routesCount = ($user && $user->hasPermission('module.transport'))
+            ? DB::table('transport')->when($sid, fn ($q) => $q->where('school_id', $sid))->count()
+            : null;
+        $appSettings = DB::table('platform_settings')
+            ->whereIn('key', ['app_name', 'play_store_url', 'app_store_url', 'biometric_agent_url'])
+            ->pluck('value', 'key');
+
+        return view('suite.apps-center', compact('biometricCount', 'routesCount', 'appSettings'));
     }
 
     public function importHub()
@@ -525,8 +600,11 @@ class SuiteController extends Controller
             : collect();
         $deletedStudents = $canRestoreStudents
             ? DB::table('students')
-                ->whereNotNull('deleted_at')
-                ->when($sid !== null, fn ($q) => $q->where('school_id', $sid))
+                ->leftJoin('schools', 'schools.id', '=', 'students.school_id')
+                ->whereNotNull('students.deleted_at')
+                ->when($sid !== null, fn ($q) => $q->where('students.school_id', $sid))
+                ->select('students.*', 'schools.name as school_name')
+                ->orderByDesc('students.deleted_at')
                 ->get()
             : collect();
 
@@ -541,11 +619,19 @@ class SuiteController extends Controller
         }
 
         $item = DB::table('settings_history')->find($historyId) ?? abort(404);
-        DB::table('platform_settings')->updateOrInsert(
-            ['key' => $item->setting_key],
-            ['value' => (string) $item->old_value, 'updated_at' => now()]
-        );
-        DB::table('settings_history')->where('id', $historyId)->update(['reverted_at' => now()]);
+        if ($item->reverted_at !== null) {
+            return back()->with('status', "Setting '{$item->setting_key}' was already reverted.");
+        }
+
+        DB::transaction(function () use ($historyId, $item) {
+            DB::table('platform_settings')->updateOrInsert(
+                ['key' => $item->setting_key],
+                ['value' => (string) $item->old_value, 'updated_at' => now()]
+            );
+            DB::table('settings_history')->where('id', $historyId)->update(['reverted_at' => now()]);
+            \App\Support\ActivityLog::record("Reverted platform setting '{$item->setting_key}'");
+        });
+
         return back()->with('status', "Reverted setting '{$item->setting_key}' to previous value.");
     }
 
@@ -565,10 +651,16 @@ class SuiteController extends Controller
             abort(404, 'Student is not in the Recycle Bin.');
         }
 
-        DB::table('students')
-            ->where('id', $studentId)
-            ->whereNotNull('deleted_at')
-            ->update(['deleted_at' => null, 'status' => 'Enrolled']);
+        DB::transaction(function () use ($studentId, $student) {
+            DB::table('students')
+                ->where('id', $studentId)
+                ->whereNotNull('deleted_at')
+                ->update(['deleted_at' => null, 'status' => 'Enrolled']);
+            \App\Support\ActivityLog::record(
+                "Restored student #{$studentId} ({$student->name}) from Recycle Bin",
+                (int) $student->school_id
+            );
+        });
 
         return back()->with('status', "Student #{$studentId} restored from Recycle Bin.");
     }
@@ -721,6 +813,12 @@ class SuiteController extends Controller
         $canWrite = $user->hasPermission('records.write');
         $linkedIds = $user->linkedStudentIds();
         $linkedNames = $user->linkedParticipantNames();
+        $linkedClassIds = $linkedIds === null
+            ? null
+            : (empty($linkedIds)
+                ? []
+                : DB::table('students')->whereIn('id', $linkedIds)->whereNull('deleted_at')->pluck('class_id')->filter()->unique()->all());
+
         $subLinks = [
             'fees' => $canWrite
                 ? [['Finance Hub', route('suite.fees.workspace')], ['Collect Fees', route('suite.fees.workspace', ['tab' => 'collect'])], ['Challans', route('suite.fees.workspace', ['tab' => 'challans'])]]
@@ -739,10 +837,18 @@ class SuiteController extends Controller
             'rooms' => [['Free-Room Finder', route('suite.rooms-finder')], ['Bookings', route('suite.room-bookings')]],
             'alumni' => [['Reunions & RSVP', route('suite.reunions')]],
             'results' => [['Certificates', route('suite.certificates')], ['HPC', route('suite.hpc')]],
+            'biometric_devices' => $user->hasPermission('module.attendance') ? [['QR & Biometric', route('suite.smart-attendance')]] : [],
+            'late_fine_rules' => $user->hasPermission('module.fees') ? [['Overdue Fees', route('suite.fees.workspace', ['tab' => 'due'])]] : [],
+            'accounts_ledger' => $user->hasPermission('reports.income-expense') ? [['Income & Expense', route('platform.reports.income-expense')]] : [],
+            'payrolls' => $user->hasPermission('module.staff') ? [['Staff', route('erp.index', 'staff')]] : [],
+            'inventory_items' => $user->hasPermission('module.assets') ? [['Assets', route('erp.index', 'assets')]] : [],
+            'kb_articles' => [['AI Assistant', route('suite.ai-assistant')]],
         ];
 
         $suiteTools = collect([
             ['label' => 'Finance & Fees Hub', 'desc' => 'Collection, challans, assign & audit', 'url' => route('suite.fees.workspace'), 'icon' => 'wallet', 'tone' => 'green', 'allow' => $user->hasPermission('module.fees')],
+            ['label' => 'QR & Biometric', 'desc' => 'Scan QR passes & punch logs', 'url' => route('suite.smart-attendance'), 'icon' => 'check', 'tone' => 'teal', 'allow' => $user->hasPermission('module.attendance')],
+            ['label' => 'ID Cards', 'desc' => 'Printable student & staff QR passes', 'url' => route('suite.id-cards'), 'icon' => 'badge', 'tone' => 'blue', 'allow' => $user->hasPermission('module.students')],
             ['label' => '360° Reports', 'desc' => 'Cross-module analytics & saved views', 'url' => route('suite.reports-360'), 'icon' => 'chart', 'tone' => 'teal', 'allow' => $user->hasPermission('reports.view')],
             ['label' => 'AI Assistant', 'desc' => 'Natural-language campus insights', 'url' => route('suite.ai-assistant'), 'icon' => 'activity', 'tone' => 'rose', 'allow' => true],
             ['label' => 'Import Hub', 'desc' => 'CSV dry-run & bulk batch import', 'url' => route('suite.import-hub'), 'icon' => 'database', 'tone' => 'blue', 'allow' => \App\Support\ImportUndoAuth::canAccessImportHub($user)],
@@ -752,7 +858,7 @@ class SuiteController extends Controller
 
         $modules = collect(config('erp'))
             ->filter(fn ($def, $key) => $user->hasPermission($key === 'schools' ? 'platform.schools' : "module.{$key}"))
-            ->map(function ($def, $key) use ($sid, $subLinks, $linkedIds, $linkedNames) {
+            ->map(function ($def, $key) use ($sid, $subLinks, $linkedIds, $linkedNames, $linkedClassIds) {
                 $q = DB::table($key);
                 if ($sid && $key !== 'schools' && \Illuminate\Support\Facades\Schema::hasColumn($key, 'school_id')) {
                     $q->where('school_id', $sid);
@@ -760,13 +866,34 @@ class SuiteController extends Controller
                 if ($key === 'students') {
                     $q->whereNull('deleted_at');
                 }
+                if (isset($def[4]['student_id'])) {
+                    $q->whereExists(fn ($sub) => $sub->select(DB::raw(1))->from('students')->whereColumn('students.id', "{$key}.student_id")->whereNull('students.deleted_at'));
+                }
                 if ($linkedIds !== null) {
-                    if (in_array($key, ['fees', 'results'], true)) {
+                    if ($key === 'students') {
+                        empty($linkedIds) ? $q->whereRaw('1 = 0') : $q->whereIn('id', $linkedIds);
+                    } elseif (isset($def[4]['student_id'])) {
                         empty($linkedIds) ? $q->whereRaw('1 = 0') : $q->whereIn('student_id', $linkedIds);
+                    } elseif (in_array($key, ['classes', 'timetable', 'exams', 'homework', 'lesson_plans', 'study_materials', 'online_exams', 'live_classes'], true)) {
+                        if ($key === 'classes') {
+                            empty($linkedClassIds) ? $q->whereRaw('1 = 0') : $q->whereIn('id', $linkedClassIds);
+                        } else {
+                            empty($linkedClassIds) ? $q->whereRaw('1 = 0') : $q->whereIn('class_id', $linkedClassIds);
+                        }
+                        if ($key === 'online_exams') {
+                            $q->where('status', '!=', 'Draft');
+                        }
+                    } elseif ($key === 'online_courses') {
+                        $q->where('status', 'Published')->where(function ($sub) use ($linkedClassIds) {
+                            $sub->whereNull('class_id');
+                            if (!empty($linkedClassIds)) {
+                                $sub->orWhereIn('class_id', $linkedClassIds);
+                            }
+                        });
                     } elseif ($key === 'chat_messages') {
                         empty($linkedNames)
                             ? $q->whereRaw('1 = 0')
-                            : $q->where(fn ($sub) => $sub->whereIn('sender', $linkedNames)->orWhereIn('recipient', $linkedNames));
+                            : $q->where(fn ($sub) => $sub->whereIn('sender_name', $linkedNames)->orWhereIn('recipient_name', $linkedNames));
                     }
                 }
                 return [

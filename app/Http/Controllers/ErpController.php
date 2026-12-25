@@ -418,6 +418,9 @@ class ErpController extends Controller
             if ($request->filled('status') && in_array($request->query('status'), ['Assigned', 'Submitted', 'Graded'], true)) {
                 $query->where('status', $request->query('status'));
             }
+            if ($request->boolean('overdue')) {
+                $query->where('status', 'Assigned')->whereDate('due_date', '<', today('Asia/Kolkata')->toDateString());
+            }
         }
         if ($module === 'lesson_plans') {
             if ($request->integer('class_id') > 0) {
@@ -713,6 +716,9 @@ class ErpController extends Controller
         $editing = $request->integer('edit') > 0
             ? DB::table($module)->find($request->integer('edit')) : null;
         abort_if($request->filled('edit') && !$editing, 404);
+        if ($editing && !Auth::user()?->hasPermission('records.write')) {
+            abort(403, 'You do not have permission to edit records.');
+        }
         if ($editing && isset($editing->school_id) && ($sid = $this->scopedSchoolId()) && (int) $editing->school_id !== $sid) {
             abort(403, 'You cannot access records from another school.');
         }
@@ -858,6 +864,7 @@ class ErpController extends Controller
             ];
             $attendanceClasses = DB::table('classes')
                 ->when($sid, fn ($q) => $q->where('school_id', $sid))
+                ->when(!$sid && $request->integer('school') > 0, fn ($q) => $q->where('school_id', $request->integer('school')))
                 ->orderBy('name')
                 ->get();
         }
@@ -918,6 +925,7 @@ class ErpController extends Controller
             ];
             $resultClasses = DB::table('classes')
                 ->when($sid, fn ($q) => $q->where('school_id', $sid))
+                ->when(!$sid && $request->integer('school') > 0, fn ($q) => $q->where('school_id', $request->integer('school')))
                 ->orderBy('name')
                 ->get();
         }
@@ -1087,6 +1095,7 @@ class ErpController extends Controller
             ];
             $competencyClasses = DB::table('classes')
                 ->when($sid, fn ($q) => $q->where('school_id', $sid))
+                ->when(!$sid && $request->integer('school') > 0, fn ($q) => $q->where('school_id', $request->integer('school')))
                 ->orderBy('name')
                 ->get();
         }
@@ -1587,7 +1596,7 @@ class ErpController extends Controller
                 if ($module === 'results') {
                     $exam = DB::table('exams')->lockForUpdate()->find($data['exam_id']);
                     $student = DB::table('students')->lockForUpdate()->find($data['student_id']);
-                    if (!$exam || !$student || $exam->class_id !== $student->class_id || $data['marks'] > $exam->maximum) {
+                    if (!$exam || !$student || (int) $exam->class_id !== (int) $student->class_id || (int) $data['marks'] > (int) $exam->maximum) {
                         throw ValidationException::withMessages(['marks' => 'Choose a student in the exam class and enter marks within the exam maximum.']);
                     }
                 }
@@ -1617,6 +1626,10 @@ class ErpController extends Controller
                 }
                 if ($module === 'osm_evaluations') {
                     $exam = DB::table('exams')->lockForUpdate()->find($data['exam_id']);
+                    $student = DB::table('students')->lockForUpdate()->find($data['student_id']);
+                    if ($exam && $student && (int) $exam->class_id !== (int) $student->class_id) {
+                        throw ValidationException::withMessages(['student_id' => 'Choose a student enrolled in the selected exam class.']);
+                    }
                     if ($exam && (int) $data['marks_awarded'] > (int) $exam->maximum) {
                         throw ValidationException::withMessages(['marks_awarded' => "Marks awarded cannot exceed the exam maximum ({$exam->maximum})."]);
                     }

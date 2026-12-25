@@ -34,6 +34,27 @@
         <div class="card card-body"><small style="color:#059669;font-weight:700">PRESENT</small><strong style="font-size:20px;color:#059669;margin-top:4px;display:block">{{ number_format($attendance->where('status', 'Present')->count()) }}</strong></div>
         <div class="card card-body"><small style="color:#dc2626;font-weight:700">ABSENT</small><strong style="font-size:20px;color:#dc2626;margin-top:4px;display:block">{{ number_format($attendance->where('status', 'Absent')->count()) }}</strong></div>
     </div>
+@elseif($tab === 'transport')
+    <div class="insights-grid" style="margin-bottom:14px">
+        <div class="card card-body"><small style="color:var(--muted);font-weight:700">TOTAL ROUTES</small><strong style="font-size:20px;margin-top:4px;display:block">{{ number_format($transport->count()) }}</strong></div>
+        <div class="card card-body"><small style="color:#4f46e5;font-weight:700">VEHICLES</small><strong style="font-size:20px;color:#4f46e5;margin-top:4px;display:block">{{ number_format($transport->pluck('vehicle')->filter()->unique()->count()) }}</strong></div>
+        <div class="card card-body"><small style="color:#0891b2;font-weight:700">DRIVERS</small><strong style="font-size:20px;color:#0891b2;margin-top:4px;display:block">{{ number_format($transport->pluck('driver')->filter()->unique()->count()) }}</strong></div>
+    </div>
+@elseif($tab === 'staff')
+    <div class="insights-grid" style="margin-bottom:14px">
+        <div class="card card-body"><small style="color:var(--muted);font-weight:700">TOTAL STAFF</small><strong style="font-size:20px;margin-top:4px;display:block">{{ number_format($staff->count()) }}</strong></div>
+        <div class="card card-body"><small style="color:#4f46e5;font-weight:700">TEACHERS</small><strong style="font-size:20px;color:#4f46e5;margin-top:4px;display:block">{{ number_format($staff->where('position', 'Teacher')->count()) }}</strong></div>
+        <div class="card card-body"><small style="color:#059669;font-weight:700">ADMIN &amp; SUPPORT</small><strong style="font-size:20px;color:#059669;margin-top:4px;display:block">{{ number_format($staff->where('position', '!=', 'Teacher')->count()) }}</strong></div>
+    </div>
+@elseif($tab === 'marksheet')
+    @php
+        $mkPcts = $marksheet->map(fn ($m) => $m->maximum ? round(($m->marks / $m->maximum) * 100, 1) : 0);
+    @endphp
+    <div class="insights-grid" style="margin-bottom:14px">
+        <div class="card card-body"><small style="color:var(--muted);font-weight:700">RESULTS COUNT</small><strong style="font-size:20px;margin-top:4px;display:block">{{ number_format($marksheet->count()) }}</strong></div>
+        <div class="card card-body"><small style="color:#4f46e5;font-weight:700">AVERAGE SCORE</small><strong style="font-size:20px;color:#4f46e5;margin-top:4px;display:block">{{ $mkPcts->isNotEmpty() ? round($mkPcts->avg(), 1) : 0 }}%</strong></div>
+        <div class="card card-body"><small style="color:#059669;font-weight:700">TOP SCORE</small><strong style="font-size:20px;color:#059669;margin-top:4px;display:block">{{ $mkPcts->isNotEmpty() ? $mkPcts->max() : 0 }}%</strong></div>
+    </div>
 @endif
 
 <section class="card card-body" style="margin-bottom:14px">

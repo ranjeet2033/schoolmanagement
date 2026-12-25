@@ -14,6 +14,15 @@
         <p>Bulk import students, staff, or classes via CSV with Dry-Run preview and one-click batch undo.</p>
     </div>
     <div class="heading-actions" style="gap:8px">
+        @if(auth()->user()->hasPermission('module.students'))
+            <a href="{{ route('erp.index', 'students') }}" class="button secondary">Students</a>
+        @endif
+        @if(auth()->user()->hasPermission('module.staff'))
+            <a href="{{ route('erp.index', 'staff') }}" class="button secondary">Staff</a>
+        @endif
+        @if(auth()->user()->hasPermission('module.classes'))
+            <a href="{{ route('erp.index', 'classes') }}" class="button secondary">Classes</a>
+        @endif
         @if(\App\Support\ImportUndoAuth::canAccessUndoCenter(auth()->user()))
             <a href="{{ route('suite.undo-center') }}" class="button secondary"><x-erp-icon name="history"/> Undo Center</a>
         @endif
@@ -41,9 +50,12 @@
 
 <div class="grid-sidebar">
     <section class="card">
-        <header class="card-header">
+        <header class="card-header" style="gap:8px;flex-wrap:wrap">
             <div><h2>Bulk CSV Import</h2></div>
-            <button type="button" class="button secondary" style="min-height:32px;font-size:12px" onclick="loadSampleCsv()">Load Sample CSV</button>
+            <div class="row-actions" style="gap:6px">
+                <button type="button" class="button secondary" style="min-height:32px;font-size:12px" onclick="loadSampleCsv()">Load Sample CSV</button>
+                <button type="button" class="button secondary" style="min-height:32px;font-size:12px" onclick="downloadSampleCsv()">Download Template</button>
+            </div>
         </header>
         <form method="post" action="{{ route('suite.import-hub.run') }}" class="card-body">
             @csrf
@@ -54,7 +66,7 @@
                     </select>
                 </label>
                 <label>Data Module *
-                    <select name="module" id="import-module-select" required>
+                    <select name="module" id="import-module-select" required onchange="updateImportHint()">
                         @if(in_array('students', $allowedModules ?? [], true))
                             <option value="students" @selected($activeModule === 'students')>Students (name, admission, guardian, phone)</option>
                         @endif
@@ -65,6 +77,7 @@
                             <option value="classes" @selected($activeModule === 'classes')>Classes (name, year)</option>
                         @endif
                     </select>
+                    <small id="import-header-hint" style="display:block;color:var(--muted);margin-top:4px;font-size:11px"></small>
                 </label>
                 <label style="grid-column:1/-1">Upload CSV File (optional)
                     <input type="file" accept=".csv,text/csv" onchange="readCsvFile(this)" style="padding:7px">
@@ -73,15 +86,28 @@
                     <textarea name="csv_data" id="import-csv-textarea" rows="6" required placeholder="name,admission,guardian,phone&#10;Riya Verma,IMP-001,Suresh Verma,9876543210">{{ $activeCsv }}</textarea>
                 </label>
             </div>
-            <div class="row-actions" style="gap:8px">
+            <div class="row-actions" style="gap:8px;flex-wrap:wrap">
                 <button type="submit" formaction="{{ route('suite.import-hub.dry-run') }}" class="button secondary">Dry Run Preview</button>
                 <button type="submit" class="button btn-orange">Confirm &amp; Run Import</button>
+                <button type="button" class="button secondary" onclick="document.getElementById('import-csv-textarea').value='';">Clear</button>
             </div>
         </form>
 
         @if(isset($dryRun) || !empty($dryRunHeaderError))
+            @php
+                $dryReady = collect($dryRun ?? [])->where('valid', true)->count();
+                $dryInvalid = collect($dryRun ?? [])->where('valid', false)->count();
+            @endphp
             <div class="card-body" style="border-top:1px solid var(--line);background:#f8fafc">
-                <strong style="display:block;margin-bottom:8px">Dry Run Preview ({{ count($dryRun ?? []) }} rows)</strong>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+                    <strong>Dry Run Preview ({{ count($dryRun ?? []) }} rows)</strong>
+                    @if(!empty($dryRun))
+                        <div style="display:flex;gap:6px">
+                            <span class="badge green">Ready: {{ $dryReady }}</span>
+                            @if($dryInvalid > 0)<span class="badge rose">Invalid: {{ $dryInvalid }}</span>@endif
+                        </div>
+                    @endif
+                </div>
                 @if(!empty($dryRunHeaderError))
                     <div class="badge rose" style="display:block;margin-bottom:10px;padding:8px 12px">{{ $dryRunHeaderError }}</div>
                 @endif
@@ -147,17 +173,38 @@
     </section>
 </div>
 <script>
+var importSamples = {
+    students: "name,admission,guardian,phone\nRiya Verma,IMP-101,Suresh Verma,9876543210\nKabir Mehta,IMP-102,Anil Mehta,9876543211",
+    staff: "name,email,position\nNeha Kapoor,neha.kapoor@school.test,Teacher\nRajesh Singh,rajesh.singh@school.test,Support",
+    classes: "name,year\nClass 11 - Science,2026-27\nClass 12 - Commerce,2026-27"
+};
+var importHints = {
+    students: "Expected exact header: name,admission,guardian,phone (or name,admission)",
+    staff: "Expected exact header: name,email,position (or name,email)",
+    classes: "Expected exact header: name,year (or name)"
+};
+function updateImportHint() {
+    var mod = document.getElementById('import-module-select')?.value || 'students';
+    var el = document.getElementById('import-header-hint');
+    if (el) el.textContent = importHints[mod] || '';
+}
 function loadSampleCsv() {
     var mod = document.getElementById('import-module-select')?.value || 'students';
     var ta = document.getElementById('import-csv-textarea');
-    if (!ta) return;
-    var samples = {
-        students: "name,admission,guardian,phone\nRiya Verma,IMP-101,Suresh Verma,9876543210\nKabir Mehta,IMP-102,Anil Mehta,9876543211",
-        staff: "name,email,position\nNeha Kapoor,neha.kapoor@school.test,Senior Teacher\nRajesh Singh,rajesh.singh@school.test,Lab Coordinator",
-        classes: "name,year\nClass 11 - Science,2026-27\nClass 12 - Commerce,2026-27"
-    };
-    ta.value = samples[mod] || samples.students;
+    if (ta) ta.value = importSamples[mod] || importSamples.students;
 }
+function downloadSampleCsv() {
+    var mod = document.getElementById('import-module-select')?.value || 'students';
+    var csv = importSamples[mod] || importSamples.students;
+    var blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = mod + '-template.csv';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+}
+updateImportHint();
 function readCsvFile(input) {
     var file = input.files && input.files[0];
     if (!file) return;

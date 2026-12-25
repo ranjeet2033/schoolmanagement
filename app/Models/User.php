@@ -84,6 +84,16 @@ class User extends Authenticatable
         return ($this->role ?? '') === 'Student / Parent';
     }
 
+    public function isTeacher(): bool
+    {
+        $resolved = $this->resolvedRole();
+        if ($resolved) {
+            return $resolved->slug === 'teacher' && (bool) $resolved->is_system;
+        }
+
+        return ($this->role ?? '') === 'Teacher';
+    }
+
     public function linkedStudentIds(): ?array
     {
         if (!$this->isStudentParent()) {

@@ -230,7 +230,7 @@
 <div class="insights-grid" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr));margin-bottom:16px">
     <div class="card card-body"><small style="color:var(--muted);font-weight:700">TOTAL HOMEWORK</small><strong style="font-size:20px;margin-top:4px;display:block">{{ number_format($homeworkSummary['total']) }}</strong></div>
     <div class="card card-body"><small style="color:#4f46e5;font-weight:700">ASSIGNED</small><strong style="font-size:20px;color:#4f46e5;margin-top:4px;display:block">{{ number_format($homeworkSummary['assigned']) }}</strong></div>
-    <div class="card card-body"><small style="color:#dc2626;font-weight:700">OVERDUE</small><strong style="font-size:20px;color:#dc2626;margin-top:4px;display:block">{{ number_format($homeworkSummary['overdue']) }}</strong></div>
+    <a class="card card-body" href="{{ route('erp.index', ['module' => 'homework', 'overdue' => 1]) }}" style="text-decoration:none"><small style="color:#dc2626;font-weight:700">OVERDUE</small><strong style="font-size:20px;color:#dc2626;margin-top:4px;display:block">{{ number_format($homeworkSummary['overdue']) }}</strong></a>
     <div class="card card-body"><small style="color:#059669;font-weight:700">GRADED</small><strong style="font-size:20px;color:#059669;margin-top:4px;display:block">{{ number_format($homeworkSummary['graded']) }}</strong></div>
 </div>
 @endif
@@ -600,6 +600,10 @@
                 <option value="">All statuses</option>
                 @foreach(['Assigned', 'Submitted', 'Graded'] as $hwOpt)<option value="{{ $hwOpt }}" @selected(request('status') === $hwOpt)>{{ $hwOpt }}</option>@endforeach
             </select>
+            <select name="overdue" aria-label="Filter by due state">
+                <option value="">All due dates</option>
+                <option value="1" @selected(request()->boolean('overdue'))>Overdue only</option>
+            </select>
         @endif
         @if($module === 'exams')
             <select name="time_filter" aria-label="Filter by schedule">
@@ -957,9 +961,20 @@
                 @else
                     <span style="color:var(--muted)">None</span>
                 @endif
+            @elseif($module === 'labs' && $field === 'lab_type')
+                @php $lbTone = match ($value) { 'Science Lab' => 'green', 'Computer Lab' => 'indigo', 'Robotics Lab' => 'cyan', default => 'amber' }; @endphp
+                <span class="badge {{ $lbTone }}">{{ $value }}</span>
+            @elseif($module === 'study_materials' && $field === 'material_type')
+                @php $smTone = match ($value) { 'PDF Notes' => 'indigo', 'Video Link' => 'cyan', 'Syllabus' => 'green', 'Question Bank' => 'amber', default => 'gray' }; @endphp
+                <span class="badge {{ $smTone }}">{{ $value }}</span>
             @elseif($module === 'competencies' && $field === 'level')
                 @php $lvCls = match ($value) { 'Exemplary' => 'green', 'Proficient' => 'cyan', 'Developing' => 'amber', default => 'rose' }; @endphp
                 <span class="badge {{ $lvCls }}">{{ $value }}</span>
+            @elseif($module === 'homework' && $field === 'due_date')
+                {{ $value }}
+                @if(!empty($value) && ($record->status ?? '') === 'Assigned' && (string) $value < today('Asia/Kolkata')->toDateString())
+                    <span class="badge rose" style="margin-left:4px">Overdue</span>
+                @endif
             @elseif($module === 'notices' && $field === 'day')
                 {{ $value }}
                 @if(!empty($value))
@@ -1041,7 +1056,8 @@
             @elseif($module === 'ptm_meetings' && auth()->user()->hasPermission('module.students'))
                 <a class="text-link" href="{{ route('suite.students.profile', $record->student_id) }}">Profile</a>
             @elseif($module === 'chat_messages' && auth()->user()->hasPermission('records.write'))
-                <a class="text-link" href="{{ route('erp.index', ['module' => 'chat_messages', 'new' => 1, 'reply_to' => $record->sender_name, 'subject' => 'Re: ' . $record->name]) }}#record-form">Reply</a>
+                @php $replySubject = str_starts_with((string) $record->name, 'Re: ') ? $record->name : 'Re: ' . $record->name; @endphp
+                <a class="text-link" href="{{ route('erp.index', ['module' => 'chat_messages', 'new' => 1, 'reply_to' => $record->sender_name, 'subject' => $replySubject]) }}#record-form">Reply</a>
             @elseif($module === 'competencies' && auth()->user()->hasPermission('module.results'))
                 <a class="text-link" href="{{ route('suite.hpc', ['student_id' => $record->student_id]) }}">HPC</a>
             @elseif($module === 'fees' && ($record->status ?? '') === 'Pending' && auth()->user()->hasPermission('records.write'))

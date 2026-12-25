@@ -136,12 +136,79 @@
                     </div>
                 </details>
                 @endif
+                @php
+                    $moduleSubmenus = [
+                        'students' => [
+                            ['label' => 'Students Register', 'route' => 'erp.index', 'param' => 'students', 'active' => request()->route('module') === 'students', 'show' => true],
+                            ['label' => 'ID Cards', 'route' => 'suite.id-cards', 'param' => null, 'active' => request()->routeIs('suite.id-cards'), 'show' => true],
+                            ['label' => 'Promotions', 'route' => 'suite.promotions', 'param' => null, 'active' => request()->routeIs('suite.promotions'), 'show' => $u->hasPermission('records.write')],
+                        ],
+                        'attendance' => [
+                            ['label' => 'Daily Attendance', 'route' => 'erp.index', 'param' => 'attendance', 'active' => request()->route('module') === 'attendance', 'show' => true],
+                            ['label' => 'QR & Biometric', 'route' => 'suite.smart-attendance', 'param' => null, 'active' => request()->routeIs('suite.smart-attendance'), 'show' => true],
+                        ],
+                        'results' => [
+                            ['label' => 'Results & Marks', 'route' => 'erp.index', 'param' => 'results', 'active' => request()->route('module') === 'results', 'show' => true],
+                            ['label' => 'Holistic Progress Card', 'route' => 'suite.hpc', 'param' => null, 'active' => request()->routeIs('suite.hpc'), 'show' => true],
+                            ['label' => 'Certificates', 'route' => 'suite.certificates', 'param' => null, 'active' => request()->routeIs('suite.certificates'), 'show' => true],
+                        ],
+                        'library' => [
+                            ['label' => 'Book Catalog', 'route' => 'erp.index', 'param' => 'library', 'active' => request()->route('module') === 'library', 'show' => true],
+                            ['label' => 'Library Issues', 'route' => 'suite.library-issues', 'param' => null, 'active' => request()->routeIs('suite.library-issues'), 'show' => true],
+                        ],
+                        'transport' => [
+                            ['label' => 'Transport Routes', 'route' => 'erp.index', 'param' => 'transport', 'active' => request()->route('module') === 'transport', 'show' => true],
+                            ['label' => 'Transport Boarding', 'route' => 'suite.transport-boarding', 'param' => null, 'active' => request()->routeIs('suite.transport-boarding'), 'show' => true],
+                        ],
+                        'hostels' => [
+                            ['label' => 'Hostel Rooms', 'route' => 'erp.index', 'param' => 'hostels', 'active' => request()->route('module') === 'hostels', 'show' => true],
+                            ['label' => 'Hostel Beds', 'route' => 'suite.hostel-allocations', 'param' => null, 'active' => request()->routeIs('suite.hostel-allocations'), 'show' => true],
+                        ],
+                        'labs' => [
+                            ['label' => 'Laboratories', 'route' => 'erp.index', 'param' => 'labs', 'active' => request()->route('module') === 'labs', 'show' => true],
+                            ['label' => 'Lab Issue Desk', 'route' => 'suite.lab-desk', 'param' => null, 'active' => request()->routeIs('suite.lab-desk'), 'show' => true],
+                        ],
+                        'rooms' => [
+                            ['label' => 'Rooms Directory', 'route' => 'erp.index', 'param' => 'rooms', 'active' => request()->route('module') === 'rooms', 'show' => true],
+                            ['label' => 'Room Bookings', 'route' => 'suite.room-bookings', 'param' => null, 'active' => request()->routeIs('suite.room-bookings'), 'show' => true],
+                            ['label' => 'Free-Room Finder', 'route' => 'suite.rooms-finder', 'param' => null, 'active' => request()->routeIs('suite.rooms-finder'), 'show' => true],
+                        ],
+                        'alumni' => [
+                            ['label' => 'Alumni Register', 'route' => 'erp.index', 'param' => 'alumni', 'active' => request()->route('module') === 'alumni', 'show' => true],
+                            ['label' => 'Alumni Reunions', 'route' => 'suite.reunions', 'param' => null, 'active' => request()->routeIs('suite.reunions'), 'show' => true],
+                        ],
+                        'canteen_wallets' => [
+                            ['label' => 'Canteen Wallets', 'route' => 'erp.index', 'param' => 'canteen_wallets', 'active' => request()->route('module') === 'canteen_wallets', 'show' => true],
+                            ['label' => 'Canteen POS', 'route' => 'suite.canteen-pos', 'param' => null, 'active' => request()->routeIs('suite.canteen-pos'), 'show' => true],
+                        ],
+                    ];
+                @endphp
                 @foreach(collect(config('erp'))->except(['schools'])->groupBy(3, preserveKeys: true) as $group => $items)
                     @php $visibleItems = $items->filter(fn ($item, $k) => $u->hasPermission('module.'.$k)); @endphp
                     @if($visibleItems->isNotEmpty())
                     <div class="nav-group"><p>{{ $group }}</p>
                         @foreach($visibleItems as $key => [$label, $symbol, $tone])
-                            <a class="nav-link {{ request()->route('module') === $key ? 'active' : '' }}" href="{{ route('erp.index', $key) }}"><x-erp-icon :name="$symbol" :class="$tone"/> {{ __($label) }}</a>
+                            @php
+                                $subItems = isset($moduleSubmenus[$key])
+                                    ? array_values(array_filter($moduleSubmenus[$key], fn ($s) => $s['show']))
+                                    : [];
+                                $subOpen = collect($subItems)->contains(fn ($s) => $s['active']);
+                            @endphp
+                            @if(!empty($subItems))
+                                <details class="nav-collapse" {{ $subOpen ? 'open' : '' }}>
+                                    <summary>
+                                        <span style="display:flex;align-items:center;gap:10px"><x-erp-icon :name="$symbol" :class="$tone"/> {{ __($label) }}</span>
+                                        <span style="font-size:11px">▾</span>
+                                    </summary>
+                                    <div class="nav-collapse-list">
+                                        @foreach($subItems as $sub)
+                                            <a class="nav-sublink {{ $sub['active'] ? 'active' : '' }}" href="{{ $sub['param'] !== null ? route($sub['route'], $sub['param']) : route($sub['route']) }}">» {{ __($sub['label']) }}</a>
+                                        @endforeach
+                                    </div>
+                                </details>
+                            @else
+                                <a class="nav-link {{ request()->route('module') === $key ? 'active' : '' }}" href="{{ route('erp.index', $key) }}"><x-erp-icon :name="$symbol" :class="$tone"/> {{ __($label) }}</a>
+                            @endif
                         @endforeach
                     </div>
                     @endif

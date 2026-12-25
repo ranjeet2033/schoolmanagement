@@ -5,6 +5,8 @@ namespace App\Http\Controllers;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 
 class ExtendedSuiteController extends Controller
 {
@@ -110,6 +112,60 @@ class ExtendedSuiteController extends Controller
         return back()->with('status', 'Course marked 100% complete — QR certificate unlocked.');
     }
 
+    private function certificateTemplateCatalog(): array
+    {
+        $catalog = [
+            'Bonafide Student Certificate' => [
+                'name' => 'Bonafide Student Certificate',
+                'accent' => '#0284c7',
+                'badge' => 'Bonafide',
+                'subtitle' => 'Official Enrollment Attestation',
+            ],
+            'Transfer Certificate (TC)' => [
+                'name' => 'Transfer Certificate (TC)',
+                'accent' => '#dc2626',
+                'badge' => 'Transfer',
+                'subtitle' => 'Institutional Migration & Clearance',
+            ],
+            'Merit Certificate' => [
+                'name' => 'Merit Certificate',
+                'accent' => '#ca8a04',
+                'badge' => 'Merit',
+                'subtitle' => 'Certificate of Academic Excellence',
+            ],
+            'Course Completion Certificate' => [
+                'name' => 'Course Completion Certificate',
+                'accent' => '#0f766e',
+                'badge' => 'Completion',
+                'subtitle' => 'Curriculum & Coursework Achievement',
+            ],
+            'Character & Conduct Certificate' => [
+                'name' => 'Character & Conduct Certificate',
+                'accent' => '#059669',
+                'badge' => 'Conduct',
+                'subtitle' => 'Official Moral & Disciplinary Testimonial',
+            ],
+        ];
+
+        $ready = DB::table('ready_templates')
+            ->whereIn('category', ['Certificate', 'Course Certificate', 'Character Certificate'])
+            ->orderBy('title')
+            ->get();
+
+        foreach ($ready as $tpl) {
+            if (!isset($catalog[$tpl->title])) {
+                $catalog[$tpl->title] = [
+                    'name' => $tpl->title,
+                    'accent' => $tpl->accent_color ?: '#0284c7',
+                    'badge' => $tpl->category ?: 'Certificate',
+                    'subtitle' => $tpl->preview_text ?: 'Official Academic Certificate',
+                ];
+            }
+        }
+
+        return $catalog;
+    }
+
     public function certificateGenerator(Request $request)
     {
         $sid = $this->activeSchoolId();
@@ -119,19 +175,216 @@ class ExtendedSuiteController extends Controller
             abort(403, 'You can only view certificates for your linked student(s).');
         }
 
-        $students = DB::table('students')
+        $classId = $request->integer('class_id') ?: null;
+        $search = trim((string) $request->query('q', ''));
+
+        $classes = DB::table('classes')
+            ->when($sid, fn ($q) => $q->where('school_id', $sid))
+            ->orderBy('name')
+            ->get(['id', 'name']);
+
+        $allStudentsQuery = DB::table('students')
             ->when($sid, fn ($q) => $q->where('school_id', $sid))
             ->when($linkedIds !== null, fn ($q) => empty($linkedIds) ? $q->whereRaw('1 = 0') : $q->whereIn('id', $linkedIds))
-            ->whereNull('deleted_at')
+            ->whereNull('deleted_at');
+
+        $students = (clone $allStudentsQuery)
+            ->when($classId, fn ($q) => $q->where('class_id', $classId))
+            ->when($search !== '', function ($q) use ($search) {
+                $q->where(function ($sub) use ($search) {
+                    $sub->where('name', 'like', "%{$search}%")
+                        ->orWhere('admission', 'like', "%{$search}%");
+                });
+            })
             ->orderBy('name')
             ->get();
+
+        $certificateTemplates = $this->certificateTemplateCatalog();
         $templates = DB::table('ready_templates')->orderBy('title')->get();
-        $studentId = $request->integer('student_id') ?: $students->first()?->id;
-        $student = $studentId ? $students->firstWhere('id', $studentId) : null;
-        $school = $student ? DB::table('schools')->find($student->school_id) : null;
+
+        $activeIssued = null;
+        if ($request->filled('cert_id') && Schema::hasTable('issued_certificates')) {
+            $certRow = DB::table('issued_certificates')->find($request->integer('cert_id'));
+            if ($certRow) {
+                if ($sid && (int) $certRow->school_id !== $sid) {
+                    abort(403, 'You cannot access a certificate from another school.');
+                }
+                if ($linkedIds !== null && !in_array((int) $certRow->student_id, $linkedIds, true)) {
+                    abort(403, 'You can only view certificates for your linked student(s).');
+                }
+                $activeIssued = $certRow;
+            }
+        }
+
+        $studentId = $activeIssued?->student_id
+            ?: ($request->integer('student_id') ?: $students->first()?->id);
+        $student = $studentId ? ($students->firstWhere('id', $studentId) ?: (clone $allStudentsQuery)->where('id', $studentId)->first()) : null;
+        $school = $student ? DB::table('schools')->find($student->school_id) : ($sid ? DB::table('schools')->find($sid) : null);
         $class = $student ? DB::table('classes')->find($student->class_id) : null;
-        $selectedTpl = $request->query('template', 'Bonafide Student Certificate');
-        return view('suite.certificate-generator', compact('students', 'templates', 'student', 'school', 'class', 'selectedTpl'));
+
+        $selectedTpl = $activeIssued?->template_name ?: (string) $request->query('template', 'Bonafide Student Certificate');
+        if (!isset($certificateTemplates[$selectedTpl])) {
+            $certificateTemplates[$selectedTpl] = [
+                'name' => $selectedTpl,
+                'accent' => '#0284c7',
+                'badge' => 'Certificate',
+                'subtitle' => 'Official Academic Certificate',
+            ];
+        }
+        $templateMeta = $certificateTemplates[$selectedTpl];
+
+        if (!$activeIssued && $student && Schema::hasTable('issued_certificates')) {
+            $activeIssued = DB::table('issued_certificates')
+                ->where('student_id', $student->id)
+                ->where('template_name', $selectedTpl)
+                ->where('status', 'issued')
+                ->orderByDesc('id')
+                ->first();
+        }
+
+        $session = $activeIssued?->academic_session ?: trim((string) $request->query('session', '2026–27'));
+        $issueDate = $activeIssued?->issue_date ?: trim((string) $request->query('issue_date', now()->toDateString()));
+        $purpose = $activeIssued?->purpose ?? trim((string) $request->query('purpose', ''));
+        $remarks = $activeIssued?->remarks ?? trim((string) $request->query('remarks', ''));
+        $signatory = $activeIssued?->signatory ?: trim((string) $request->query('signatory', 'Principal'));
+
+        $issuedCertificates = collect();
+        $issuedTotal = 0;
+        $issuedMonth = 0;
+        if (Schema::hasTable('issued_certificates')) {
+            $issuedBase = DB::table('issued_certificates as ic')
+                ->join('students as s', 's.id', '=', 'ic.student_id')
+                ->leftJoin('classes as c', 'c.id', '=', 's.class_id')
+                ->when($sid, fn ($q) => $q->where('ic.school_id', $sid))
+                ->when($linkedIds !== null, fn ($q) => empty($linkedIds) ? $q->whereRaw('1 = 0') : $q->whereIn('ic.student_id', $linkedIds));
+
+            $issuedTotal = (clone $issuedBase)->where('ic.status', 'issued')->count();
+            $issuedMonth = (clone $issuedBase)
+                ->where('ic.status', 'issued')
+                ->whereBetween('ic.issue_date', [now()->startOfMonth()->toDateString(), now()->endOfMonth()->toDateString()])
+                ->count();
+
+            $issuedCertificates = (clone $issuedBase)
+                ->select('ic.*', 's.name as student_name', 's.admission as student_admission', 'c.name as class_name')
+                ->orderByDesc('ic.id')
+                ->limit(20)
+                ->get();
+        }
+
+        $summary = [
+            'students_count' => $students->count(),
+            'issued_total' => $issuedTotal,
+            'issued_month' => $issuedMonth,
+            'templates_count' => count($certificateTemplates),
+        ];
+
+        $previewCode = $activeIssued?->certificate_code
+            ?: ($student ? 'DRAFT-' . ($student->school_id ?? 0) . '-' . $student->id . '-' . date('Y') : 'DRAFT-0-0-' . date('Y'));
+        $verifyUrl = route('certificate.verify', ['code' => $previewCode]);
+
+        return view('suite.certificate-generator', compact(
+            'students',
+            'classes',
+            'templates',
+            'certificateTemplates',
+            'templateMeta',
+            'student',
+            'school',
+            'class',
+            'selectedTpl',
+            'activeIssued',
+            'issuedCertificates',
+            'summary',
+            'classId',
+            'search',
+            'session',
+            'issueDate',
+            'purpose',
+            'remarks',
+            'signatory',
+            'previewCode',
+            'verifyUrl'
+        ));
+    }
+
+    public function certificateIssue(Request $request)
+    {
+        $data = $request->validate([
+            'student_id' => ['required', 'integer', 'exists:students,id'],
+            'template' => ['required', 'string', 'max:150'],
+            'academic_session' => ['nullable', 'string', 'max:40'],
+            'issue_date' => ['nullable', 'date'],
+            'purpose' => ['nullable', 'string', 'max:255'],
+            'remarks' => ['nullable', 'string', 'max:1000'],
+            'signatory' => ['nullable', 'string', 'max:100'],
+        ]);
+
+        $student = DB::table('students')->whereNull('deleted_at')->find((int) $data['student_id']) ?? abort(404);
+        \App\Support\SchoolContext::enforce((int) $student->school_id);
+
+        $code = 'CERT-' . date('Y') . '-' . str_pad((string) $student->id, 4, '0', STR_PAD_LEFT) . '-' . strtoupper(Str::random(4));
+        $now = now();
+
+        $certId = DB::table('issued_certificates')->insertGetId([
+            'school_id' => $student->school_id,
+            'student_id' => $student->id,
+            'issued_by' => Auth::id(),
+            'certificate_code' => $code,
+            'template_name' => trim($data['template']),
+            'academic_session' => trim((string) ($data['academic_session'] ?? '2026–27')) ?: '2026–27',
+            'issue_date' => $data['issue_date'] ?: $now->toDateString(),
+            'purpose' => ($p = trim((string) ($data['purpose'] ?? ''))) !== '' ? $p : null,
+            'remarks' => ($r = trim((string) ($data['remarks'] ?? ''))) !== '' ? $r : null,
+            'signatory' => trim((string) ($data['signatory'] ?? 'Principal')) ?: 'Principal',
+            'status' => 'issued',
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+
+        return redirect()
+            ->route('suite.certificates', [
+                'student_id' => $student->id,
+                'template' => $data['template'],
+                'cert_id' => $certId,
+            ])
+            ->with('status', "Certificate {$code} issued and registered for {$student->name}.");
+    }
+
+    public function certificateRevoke(Request $request, int $id)
+    {
+        $cert = DB::table('issued_certificates')->find($id) ?? abort(404);
+        \App\Support\SchoolContext::enforce((int) $cert->school_id);
+
+        DB::table('issued_certificates')->where('id', $id)->update([
+            'status' => 'revoked',
+            'revoked_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        return back()->with('status', "Certificate {$cert->certificate_code} has been marked as revoked.");
+    }
+
+    public function certificateVerify(string $code)
+    {
+        $certificate = Schema::hasTable('issued_certificates')
+            ? DB::table('issued_certificates as ic')
+                ->join('students as s', 's.id', '=', 'ic.student_id')
+                ->leftJoin('classes as c', 'c.id', '=', 's.class_id')
+                ->leftJoin('schools as sc', 'sc.id', '=', 'ic.school_id')
+                ->where('ic.certificate_code', $code)
+                ->select(
+                    'ic.*',
+                    's.name as student_name',
+                    's.admission as student_admission',
+                    's.guardian as student_guardian',
+                    'c.name as class_name',
+                    'sc.name as school_name',
+                    'sc.city as school_city'
+                )
+                ->first()
+            : null;
+
+        return view('suite.certificate-verify', compact('certificate', 'code'));
     }
 
     public function examAttempt(int $id)
@@ -264,14 +517,88 @@ class ExtendedSuiteController extends Controller
     }
 
     // ─── PHASE B: LAB DESK, ROOM BOOKINGS, ALUMNI REUNIONS, CANTEEN TOPUP ──────
-    public function labDesk()
+    public function labDesk(Request $request)
     {
         $sid = \App\Support\SchoolContext::resolve();
-        $labs = DB::table('labs')->when($sid, fn ($q) => $q->where('school_id', $sid))->orderBy('name')->get();
-        $logs = DB::table('lab_logs')->join('labs', 'labs.id', '=', 'lab_logs.lab_id')
+        $labId = $request->integer('lab_id') ?: null;
+        $logType = trim((string) $request->query('log_type', ''));
+        $status = trim((string) $request->query('status', ''));
+        $search = trim((string) $request->query('q', ''));
+
+        $openCounts = DB::table('lab_logs')
+            ->join('labs', 'labs.id', '=', 'lab_logs.lab_id')
             ->when($sid, fn ($q) => $q->where('labs.school_id', $sid))
-            ->select('lab_logs.*', 'labs.name as lab_name')->latest('lab_logs.id')->get();
-        return view('suite.lab-desk', compact('labs', 'logs'));
+            ->whereIn('lab_logs.status', ['Issued', 'Open'])
+            ->select('lab_logs.lab_id', DB::raw('COUNT(*) as cnt'))
+            ->groupBy('lab_logs.lab_id')
+            ->pluck('cnt', 'lab_id');
+
+        $labs = DB::table('labs')
+            ->when($sid, fn ($q) => $q->where('school_id', $sid))
+            ->orderBy('name')
+            ->get()
+            ->map(function ($lab) use ($openCounts) {
+                $lab->open_count = (int) ($openCounts[$lab->id] ?? 0);
+                return $lab;
+            });
+
+        $baseLogs = DB::table('lab_logs')
+            ->join('labs', 'labs.id', '=', 'lab_logs.lab_id')
+            ->when($sid, fn ($q) => $q->where('labs.school_id', $sid));
+
+        $summary = [
+            'total_labs' => $labs->count(),
+            'total_logs' => (clone $baseLogs)->count(),
+            'issued_active' => (clone $baseLogs)->where('lab_logs.status', 'Issued')->count(),
+            'open_incidents' => (clone $baseLogs)->where('lab_logs.status', 'Open')->count(),
+            'practicals_month' => (clone $baseLogs)
+                ->where('lab_logs.log_type', 'Practical')
+                ->whereBetween('lab_logs.log_date', [now()->startOfMonth()->toDateString(), now()->endOfMonth()->toDateString()])
+                ->count(),
+        ];
+
+        $logs = (clone $baseLogs)
+            ->when($labId, fn ($q) => $q->where('lab_logs.lab_id', $labId))
+            ->when($logType !== '', fn ($q) => $q->where('lab_logs.log_type', $logType))
+            ->when($status !== '', fn ($q) => $q->where('lab_logs.status', $status))
+            ->when($search !== '', function ($q) use ($search) {
+                $q->where(function ($sub) use ($search) {
+                    $sub->where('lab_logs.title', 'like', "%{$search}%")
+                        ->orWhere('lab_logs.person_name', 'like', "%{$search}%")
+                        ->orWhere('labs.name', 'like', "%{$search}%");
+                });
+            })
+            ->select('lab_logs.*', 'labs.name as lab_name', 'labs.lab_type as lab_type', 'labs.in_charge as lab_in_charge')
+            ->latest('lab_logs.id')
+            ->get();
+
+        if ($request->query('export') === 'csv') {
+            $headers = [
+                'Content-Type' => 'text/csv; charset=UTF-8',
+                'Content-Disposition' => 'attachment; filename="lab-desk-logs-' . now()->format('Y-m-d') . '.csv"',
+            ];
+            return response()->stream(function () use ($logs) {
+                $out = fopen('php://output', 'w');
+                fwrite($out, "\xEF\xBB\xBF");
+                fputcsv($out, ['ID', 'Lab', 'Lab Type', 'Log Type', 'Title / Apparatus', 'Person', 'Date', 'Status'], ',', '"', '');
+                foreach ($logs as $row) {
+                    $cells = [
+                        $row->id,
+                        $row->lab_name,
+                        $row->lab_type ?? '',
+                        $row->log_type,
+                        $row->title,
+                        $row->person_name,
+                        $row->log_date,
+                        $row->status,
+                    ];
+                    fputcsv($out, array_map(fn ($v) => preg_match('/^[\s]*[=+@-]|^[\t\r\n]/', (string) $v) ? "'" . $v : $v, $cells), ',', '"', '');
+                }
+                fclose($out);
+            }, 200, $headers);
+        }
+
+        return view('suite.lab-desk', compact('labs', 'logs', 'summary', 'labId', 'logType', 'status', 'search'));
     }
 
     public function labLogStore(Request $request)
@@ -285,12 +612,18 @@ class ExtendedSuiteController extends Controller
         ]);
         $lab = DB::table('labs')->find($data['lab_id']) ?? abort(404);
         \App\Support\SchoolContext::enforce((int) $lab->school_id);
+        if (in_array((string) ($lab->status ?? ''), ['Inactive', 'Closed'], true)) {
+            return back()->withInput()->withErrors(['lab_id' => 'Selected lab is currently inactive or closed.']);
+        }
+        if ((string) ($lab->status ?? '') === 'Maintenance' && $data['log_type'] !== 'Incident') {
+            return back()->withInput()->withErrors(['lab_id' => 'Selected lab is under maintenance. Only Incident reports can be logged.']);
+        }
         DB::table('lab_logs')->insert($data + [
             'status' => $data['log_type'] === 'Apparatus Issue' ? 'Issued' : ($data['log_type'] === 'Incident' ? 'Open' : 'Completed'),
             'created_at' => now(),
             'updated_at' => now(),
         ]);
-        return back()->with('status', "{$data['log_type']} recorded.");
+        return back()->with('status', "{$data['log_type']} recorded for {$lab->name}.");
     }
 
     public function labLogReturn(int $id)
@@ -301,18 +634,110 @@ class ExtendedSuiteController extends Controller
             ->select('lab_logs.*', 'labs.school_id')
             ->first() ?? abort(404);
         \App\Support\SchoolContext::enforce((int) $log->school_id);
-        DB::table('lab_logs')->where('id', $id)->update(['status' => 'Returned', 'updated_at' => now()]);
-        return back()->with('status', 'Apparatus marked Returned / Resolved.');
+
+        if (!in_array((string) $log->status, ['Issued', 'Open'], true)) {
+            return back()->with('status', 'This lab entry is already closed.');
+        }
+
+        $nextStatus = ($log->log_type === 'Incident' || $log->status === 'Open') ? 'Resolved' : 'Returned';
+        DB::table('lab_logs')->where('id', $id)->update(['status' => $nextStatus, 'updated_at' => now()]);
+        return back()->with('status', $nextStatus === 'Resolved' ? 'Incident marked Resolved.' : 'Apparatus marked Returned.');
     }
 
-    public function roomBookings()
+    public function labLogDestroy(int $id)
+    {
+        $log = DB::table('lab_logs')
+            ->join('labs', 'labs.id', '=', 'lab_logs.lab_id')
+            ->where('lab_logs.id', $id)
+            ->select('lab_logs.*', 'labs.school_id')
+            ->first() ?? abort(404);
+        \App\Support\SchoolContext::enforce((int) $log->school_id);
+
+        DB::table('lab_logs')->where('id', $id)->delete();
+        return back()->with('status', 'Lab log entry deleted.');
+    }
+
+    public function roomBookings(Request $request)
     {
         $sid = \App\Support\SchoolContext::resolve();
-        $rooms = DB::table('rooms')->when($sid, fn ($q) => $q->where('school_id', $sid))->orderBy('name')->get();
-        $bookings = DB::table('room_bookings')->join('rooms', 'rooms.id', '=', 'room_bookings.room_id')
+        $roomId = $request->integer('room_id') ?: null;
+        $bookingType = trim((string) $request->query('booking_type', ''));
+        $status = trim((string) $request->query('status', ''));
+        $date = trim((string) $request->query('date', ''));
+        $search = trim((string) $request->query('q', ''));
+
+        $pendingCounts = DB::table('room_bookings')
+            ->join('rooms', 'rooms.id', '=', 'room_bookings.room_id')
             ->when($sid, fn ($q) => $q->where('rooms.school_id', $sid))
-            ->select('room_bookings.*', 'rooms.name as room_name')->latest('room_bookings.id')->get();
-        return view('suite.room-bookings', compact('rooms', 'bookings'));
+            ->where('room_bookings.status', 'Pending')
+            ->select('room_bookings.room_id', DB::raw('COUNT(*) as cnt'))
+            ->groupBy('room_bookings.room_id')
+            ->pluck('cnt', 'room_id');
+
+        $rooms = DB::table('rooms')
+            ->when($sid, fn ($q) => $q->where('school_id', $sid))
+            ->orderBy('name')
+            ->get()
+            ->map(function ($rm) use ($pendingCounts) {
+                $rm->pending_count = (int) ($pendingCounts[$rm->id] ?? 0);
+                return $rm;
+            });
+
+        $baseBookings = DB::table('room_bookings')
+            ->join('rooms', 'rooms.id', '=', 'room_bookings.room_id')
+            ->when($sid, fn ($q) => $q->where('rooms.school_id', $sid));
+
+        $summary = [
+            'total_rooms' => $rooms->count(),
+            'pending_requests' => (clone $baseBookings)->where('room_bookings.status', 'Pending')->count(),
+            'approved_bookings' => (clone $baseBookings)->where('room_bookings.status', 'Approved')->count(),
+            'open_maintenance' => (clone $baseBookings)->where('room_bookings.booking_type', 'Maintenance')->where('room_bookings.status', 'Pending')->count(),
+            'today_bookings' => (clone $baseBookings)->whereDate('room_bookings.booking_date', now()->toDateString())->where('room_bookings.status', 'Approved')->count(),
+        ];
+
+        $bookings = (clone $baseBookings)
+            ->when($roomId, fn ($q) => $q->where('room_bookings.room_id', $roomId))
+            ->when($bookingType !== '', fn ($q) => $q->where('room_bookings.booking_type', $bookingType))
+            ->when($status !== '', fn ($q) => $q->where('room_bookings.status', $status))
+            ->when($date !== '', fn ($q) => $q->whereDate('room_bookings.booking_date', $date))
+            ->when($search !== '', function ($q) use ($search) {
+                $q->where(function ($sub) use ($search) {
+                    $sub->where('room_bookings.requested_by', 'like', "%{$search}%")
+                        ->orWhere('room_bookings.purpose', 'like', "%{$search}%")
+                        ->orWhere('rooms.name', 'like', "%{$search}%");
+                });
+            })
+            ->select('room_bookings.*', 'rooms.name as room_name', 'rooms.room_type as room_type', 'rooms.floor as room_floor', 'rooms.capacity as room_capacity')
+            ->latest('room_bookings.id')
+            ->get();
+
+        if ($request->query('export') === 'csv') {
+            $headers = [
+                'Content-Type' => 'text/csv; charset=UTF-8',
+                'Content-Disposition' => 'attachment; filename="room-bookings-' . now()->format('Y-m-d') . '.csv"',
+            ];
+            return response()->stream(function () use ($bookings) {
+                $out = fopen('php://output', 'w');
+                fwrite($out, "\xEF\xBB\xBF");
+                fputcsv($out, ['ID', 'Room', 'Type', 'Requested By', 'Purpose', 'Date', 'Time Slot', 'Status'], ',', '"', '');
+                foreach ($bookings as $row) {
+                    $cells = [
+                        $row->id,
+                        $row->room_name,
+                        $row->booking_type,
+                        $row->requested_by,
+                        $row->purpose,
+                        $row->booking_date,
+                        $row->time_slot,
+                        $row->status,
+                    ];
+                    fputcsv($out, array_map(fn ($v) => preg_match('/^[\s]*[=+@-]|^[\t\r\n]/', (string) $v) ? "'" . $v : $v, $cells), ',', '"', '');
+                }
+                fclose($out);
+            }, 200, $headers);
+        }
+
+        return view('suite.room-bookings', compact('rooms', 'bookings', 'summary', 'roomId', 'bookingType', 'status', 'date', 'search'));
     }
 
     public function roomBookingStore(Request $request)
@@ -393,17 +818,130 @@ class ExtendedSuiteController extends Controller
         return back()->with('status', 'Room request updated.');
     }
 
-    public function reunions()
+    public function roomBookingReject(int $id)
+    {
+        $b = DB::table('room_bookings')
+            ->join('rooms', 'rooms.id', '=', 'room_bookings.room_id')
+            ->where('room_bookings.id', $id)
+            ->select('room_bookings.*', 'rooms.school_id')
+            ->first() ?? abort(404);
+        \App\Support\SchoolContext::enforce((int) $b->school_id);
+
+        if (!in_array((string) $b->status, ['Pending', 'Approved'], true)) {
+            return back()->with('status', 'This booking or ticket is already closed.');
+        }
+
+        $nextStatus = $b->status === 'Approved' ? 'Cancelled' : 'Rejected';
+        DB::table('room_bookings')->where('id', $id)->update([
+            'status' => $nextStatus,
+            'updated_at' => now(),
+        ]);
+
+        \App\Support\ActivityLog::record(
+            "Room booking #{$id} marked {$nextStatus}",
+            (int) $b->school_id
+        );
+
+        return back()->with('status', "Request marked {$nextStatus}.");
+    }
+
+    public function roomBookingDestroy(int $id)
+    {
+        $b = DB::table('room_bookings')
+            ->join('rooms', 'rooms.id', '=', 'room_bookings.room_id')
+            ->where('room_bookings.id', $id)
+            ->select('room_bookings.*', 'rooms.school_id')
+            ->first() ?? abort(404);
+        \App\Support\SchoolContext::enforce((int) $b->school_id);
+
+        DB::table('room_bookings')->where('id', $id)->delete();
+        return back()->with('status', 'Room booking entry deleted.');
+    }
+
+    public function reunions(Request $request)
     {
         $sid = \App\Support\SchoolContext::resolve();
+        $eventId = $request->integer('event_id') ?: null;
+        $status = trim((string) $request->query('status', ''));
+        $search = trim((string) $request->query('q', ''));
+
         $schools = DB::table('schools')->when($sid, fn ($q) => $q->where('id', $sid))->orderBy('name')->get();
+
+        $eventCounts = DB::table('reunion_rsvps')
+            ->join('reunion_events', 'reunion_events.id', '=', 'reunion_rsvps.reunion_event_id')
+            ->when($sid, fn ($q) => $q->where('reunion_events.school_id', $sid))
+            ->select(
+                'reunion_rsvps.reunion_event_id',
+                DB::raw("SUM(CASE WHEN reunion_rsvps.status IN ('Confirmed','Checked In') THEN 1 ELSE 0 END) as occupied_count"),
+                DB::raw("SUM(CASE WHEN reunion_rsvps.status = 'Checked In' THEN 1 ELSE 0 END) as checked_in_count"),
+                DB::raw("SUM(CASE WHEN reunion_rsvps.status = 'Waitlist' THEN 1 ELSE 0 END) as waitlist_count")
+            )
+            ->groupBy('reunion_rsvps.reunion_event_id')
+            ->get()
+            ->keyBy('reunion_event_id');
+
         $events = DB::table('reunion_events')->join('schools', 'schools.id', '=', 'reunion_events.school_id')
             ->when($sid, fn ($q) => $q->where('reunion_events.school_id', $sid))
-            ->select('reunion_events.*', 'schools.name as school_name')->latest('reunion_events.id')->get();
-        $rsvps = DB::table('reunion_rsvps')->join('reunion_events', 'reunion_events.id', '=', 'reunion_rsvps.reunion_event_id')
-            ->when($sid, fn ($q) => $q->where('reunion_events.school_id', $sid))
-            ->select('reunion_rsvps.*', 'reunion_events.title as event_title')->latest('reunion_rsvps.id')->get();
-        return view('suite.reunions', compact('schools', 'events', 'rsvps'));
+            ->select('reunion_events.*', 'schools.name as school_name')
+            ->latest('reunion_events.id')
+            ->get()
+            ->map(function ($ev) use ($eventCounts) {
+                $c = $eventCounts->get($ev->id);
+                $ev->occupied_count = (int) ($c->occupied_count ?? 0);
+                $ev->checked_in_count = (int) ($c->checked_in_count ?? 0);
+                $ev->waitlist_count = (int) ($c->waitlist_count ?? 0);
+                return $ev;
+            });
+
+        $baseRsvps = DB::table('reunion_rsvps')->join('reunion_events', 'reunion_events.id', '=', 'reunion_rsvps.reunion_event_id')
+            ->when($sid, fn ($q) => $q->where('reunion_events.school_id', $sid));
+
+        $summary = [
+            'total_events' => $events->count(),
+            'total_rsvps' => (clone $baseRsvps)->count(),
+            'confirmed' => (clone $baseRsvps)->where('reunion_rsvps.status', 'Confirmed')->count(),
+            'checked_in' => (clone $baseRsvps)->where('reunion_rsvps.status', 'Checked In')->count(),
+            'waitlist' => (clone $baseRsvps)->where('reunion_rsvps.status', 'Waitlist')->count(),
+        ];
+
+        $rsvps = (clone $baseRsvps)
+            ->when($eventId, fn ($q) => $q->where('reunion_rsvps.reunion_event_id', $eventId))
+            ->when($status !== '', fn ($q) => $q->where('reunion_rsvps.status', $status))
+            ->when($search !== '', function ($q) use ($search) {
+                $q->where(function ($sub) use ($search) {
+                    $sub->where('reunion_rsvps.name', 'like', "%{$search}%")
+                        ->orWhere('reunion_rsvps.email', 'like', "%{$search}%")
+                        ->orWhere('reunion_rsvps.pass_code', 'like', "%{$search}%")
+                        ->orWhere('reunion_rsvps.graduation_year', 'like', "%{$search}%");
+                });
+            })
+            ->select('reunion_rsvps.*', 'reunion_events.title as event_title')
+            ->latest('reunion_rsvps.id')
+            ->get();
+
+        if ($request->query('export') === 'csv') {
+            $headers = [
+                'Content-Type' => 'text/csv; charset=UTF-8',
+                'Content-Disposition' => 'attachment; filename="reunion-rsvps-' . now()->format('Y-m-d') . '.csv"',
+            ];
+            return response()->stream(function () use ($rsvps) {
+                $out = fopen('php://output', 'w');
+                fputcsv($out, ['Pass Code', 'Name', 'Email', 'Event', 'Batch', 'Status']);
+                foreach ($rsvps as $row) {
+                    fputcsv($out, [
+                        $row->pass_code,
+                        $row->name,
+                        $row->email,
+                        $row->event_title,
+                        $row->graduation_year,
+                        $row->status,
+                    ]);
+                }
+                fclose($out);
+            }, 200, $headers);
+        }
+
+        return view('suite.reunions', compact('schools', 'events', 'rsvps', 'summary', 'eventId', 'status', 'search'));
     }
 
     public function reunionStore(Request $request)
@@ -529,6 +1067,81 @@ class ExtendedSuiteController extends Controller
         return back()->with('status', 'Alumnus checked in.');
     }
 
+    public function rsvpPromote(int $id)
+    {
+        $rsvp = DB::table('reunion_rsvps')
+            ->join('reunion_events', 'reunion_events.id', '=', 'reunion_rsvps.reunion_event_id')
+            ->where('reunion_rsvps.id', $id)
+            ->select('reunion_rsvps.*', 'reunion_events.school_id')
+            ->first() ?? abort(404);
+        \App\Support\SchoolContext::enforce((int) $rsvp->school_id);
+
+        $outcome = DB::transaction(function () use ($id, $rsvp) {
+            $lockedRsvp = DB::table('reunion_rsvps')->where('id', $id)->lockForUpdate()->first() ?? abort(404);
+            if ($lockedRsvp->status !== 'Waitlist') {
+                return 'not_waitlist';
+            }
+
+            $lockedEvent = DB::table('reunion_events')->where('id', $lockedRsvp->reunion_event_id)->lockForUpdate()->first() ?? abort(404);
+            $occupiedCount = DB::table('reunion_rsvps')
+                ->where('reunion_event_id', $lockedEvent->id)
+                ->whereIn('status', ['Confirmed', 'Checked In'])
+                ->count();
+
+            if ($occupiedCount >= (int) $lockedEvent->capacity) {
+                return 'at_capacity';
+            }
+
+            DB::table('reunion_rsvps')->where('id', $id)->update([
+                'status' => 'Confirmed',
+                'updated_at' => now(),
+            ]);
+
+            \App\Support\ActivityLog::record(
+                "Promoted waitlisted alumnus '{$lockedRsvp->name}' (RSVP #{$id})",
+                (int) $rsvp->school_id
+            );
+
+            return 'ok';
+        });
+
+        if ($outcome === 'not_waitlist') {
+            return back()->with('status', 'Only waitlisted RSVPs can be promoted.');
+        }
+        if ($outcome === 'at_capacity') {
+            return back()->withErrors(['reunion' => 'Event is already at full capacity.']);
+        }
+
+        return back()->with('status', 'Waitlisted alumnus promoted to Confirmed.');
+    }
+
+    public function rsvpDestroy(int $id)
+    {
+        $rsvp = DB::table('reunion_rsvps')
+            ->join('reunion_events', 'reunion_events.id', '=', 'reunion_rsvps.reunion_event_id')
+            ->where('reunion_rsvps.id', $id)
+            ->select('reunion_rsvps.*', 'reunion_events.school_id')
+            ->first() ?? abort(404);
+        \App\Support\SchoolContext::enforce((int) $rsvp->school_id);
+
+        DB::table('reunion_rsvps')->where('id', $id)->delete();
+        return back()->with('status', 'RSVP entry deleted.');
+    }
+
+    public function reunionDestroy(int $id)
+    {
+        $ev = DB::table('reunion_events')->find($id) ?? abort(404);
+        \App\Support\SchoolContext::enforce((int) $ev->school_id);
+
+        DB::transaction(function () use ($id, $ev) {
+            DB::table('reunion_rsvps')->where('reunion_event_id', $id)->delete();
+            DB::table('reunion_events')->where('id', $id)->delete();
+            \App\Support\ActivityLog::record("Deleted reunion event '{$ev->title}' (#{$id})", (int) $ev->school_id);
+        });
+
+        return back()->with('status', "Reunion event '{$ev->title}' deleted.");
+    }
+
     public function canteenTopup(Request $request)
     {
         $data = $request->validate([
@@ -570,26 +1183,99 @@ class ExtendedSuiteController extends Controller
     }
 
     // ─── PHASE C: LIBRARY, TRANSPORT, HOSTEL, PROMOTION, QR/BIOMETRIC, WEBSITE ─
-    public function libraryIssues()
+    public function libraryIssues(Request $request)
     {
         $user = Auth::user();
         $sid = \App\Support\SchoolContext::resolve($user);
         $linkedIds = $user?->linkedStudentIds();
 
-        $books = DB::table('library')->when($sid, fn ($q) => $q->where('school_id', $sid))->orderBy('name')->get();
+        $libraryId = $request->integer('library_id') ?: null;
+        $status = trim((string) $request->query('status', ''));
+        $search = trim((string) $request->query('q', ''));
+        $today = now()->toDateString();
+
+        $activeByBook = DB::table('library_issues')
+            ->join('library', 'library.id', '=', 'library_issues.library_id')
+            ->when($sid, fn ($q) => $q->where('library.school_id', $sid))
+            ->whereNull('library_issues.returned_at')
+            ->select('library_issues.library_id', DB::raw('COUNT(*) as cnt'))
+            ->groupBy('library_issues.library_id')
+            ->pluck('cnt', 'library_id');
+
+        $books = DB::table('library')
+            ->when($sid, fn ($q) => $q->where('school_id', $sid))
+            ->orderBy('name')
+            ->get()
+            ->map(function ($b) use ($activeByBook) {
+                $issued = (int) ($activeByBook[$b->id] ?? 0);
+                $b->issued_count = $issued;
+                $b->available_copies = max(0, (int) $b->copies - $issued);
+                return $b;
+            });
+
         $students = DB::table('students')
             ->when($sid, fn ($q) => $q->where('school_id', $sid))
             ->when($linkedIds !== null, fn ($q) => empty($linkedIds) ? $q->whereRaw('1 = 0') : $q->whereIn('id', $linkedIds))
             ->whereNull('deleted_at')
             ->orderBy('name')->get();
-        $issues = DB::table('library_issues')
+
+        $baseIssues = DB::table('library_issues')
             ->join('library', 'library.id', '=', 'library_issues.library_id')
             ->join('students', 'students.id', '=', 'library_issues.student_id')
             ->when($sid, fn ($q) => $q->where('library.school_id', $sid)->where('students.school_id', $sid))
-            ->when($linkedIds !== null, fn ($q) => empty($linkedIds) ? $q->whereRaw('1 = 0') : $q->whereIn('library_issues.student_id', $linkedIds))
-            ->select('library_issues.*', 'library.name as book_title', 'students.name as student_name')
+            ->when($linkedIds !== null, fn ($q) => empty($linkedIds) ? $q->whereRaw('1 = 0') : $q->whereIn('library_issues.student_id', $linkedIds));
+
+        $summary = [
+            'total_titles' => $books->count(),
+            'available_copies' => (int) $books->sum('available_copies'),
+            'currently_issued' => (clone $baseIssues)->whereNull('library_issues.returned_at')->count(),
+            'overdue' => (clone $baseIssues)->whereNull('library_issues.returned_at')->whereDate('library_issues.due_at', '<', $today)->count(),
+            'returned' => (clone $baseIssues)->whereNotNull('library_issues.returned_at')->count(),
+        ];
+
+        $issues = (clone $baseIssues)
+            ->when($libraryId, fn ($q) => $q->where('library_issues.library_id', $libraryId))
+            ->when($status === 'Issued', fn ($q) => $q->whereNull('library_issues.returned_at'))
+            ->when($status === 'Overdue', fn ($q) => $q->whereNull('library_issues.returned_at')->whereDate('library_issues.due_at', '<', $today))
+            ->when($status === 'Returned', fn ($q) => $q->whereNotNull('library_issues.returned_at'))
+            ->when($search !== '', function ($q) use ($search) {
+                $q->where(function ($sub) use ($search) {
+                    $sub->where('library.name', 'like', "%{$search}%")
+                        ->orWhere('students.name', 'like', "%{$search}%")
+                        ->orWhere('students.admission', 'like', "%{$search}%")
+                        ->orWhere('library_issues.isbn', 'like', "%{$search}%");
+                });
+            })
+            ->select('library_issues.*', 'library.name as book_title', 'library.author as book_author', 'students.name as student_name', 'students.admission as student_admission')
             ->latest('library_issues.id')->get();
-        return view('suite.library-issues', compact('books', 'students', 'issues'));
+
+        if ($request->query('export') === 'csv') {
+            $headers = [
+                'Content-Type' => 'text/csv; charset=UTF-8',
+                'Content-Disposition' => 'attachment; filename="library-issues-' . now()->format('Y-m-d') . '.csv"',
+            ];
+            return response()->stream(function () use ($issues, $today) {
+                $out = fopen('php://output', 'w');
+                fputcsv($out, ['ID', 'Book', 'Student', 'Admission', 'ISBN', 'Issued At', 'Due At', 'Returned At', 'Status']);
+                foreach ($issues as $row) {
+                    $st = $row->returned_at ? 'Returned' : ($row->due_at < $today ? 'Overdue' : 'Issued');
+                    fputcsv($out, [
+                        $row->id,
+                        $row->book_title,
+                        $row->student_name,
+                        $row->student_admission ?? '',
+                        $row->isbn ?? '',
+                        $row->issued_at,
+                        $row->due_at,
+                        $row->returned_at ?? '',
+                        $st,
+                    ]);
+                }
+                fclose($out);
+            }, 200, $headers);
+        }
+
+        return view('suite.library-issues', compact('books', 'students', 'issues', 'summary', 'libraryId', 'status', 'search', 'today'));
     }
 
     public function libraryIssueStore(Request $request)
@@ -688,26 +1374,109 @@ class ExtendedSuiteController extends Controller
         return back()->with('status', 'Book returned.');
     }
 
-    public function transportBoarding()
+    public function libraryIssueDestroy(int $id)
+    {
+        $issue = DB::table('library_issues')
+            ->join('library', 'library.id', '=', 'library_issues.library_id')
+            ->where('library_issues.id', $id)
+            ->select('library_issues.*', 'library.school_id')
+            ->first() ?? abort(404);
+        \App\Support\SchoolContext::enforce((int) $issue->school_id);
+
+        DB::table('library_issues')->where('id', $id)->delete();
+        return back()->with('status', 'Library issue record deleted.');
+    }
+
+    public function transportBoarding(Request $request)
     {
         $user = Auth::user();
         $sid = \App\Support\SchoolContext::resolve($user);
         $linkedIds = $user?->linkedStudentIds();
 
-        $routes = DB::table('transport')->when($sid, fn ($q) => $q->where('school_id', $sid))->orderBy('name')->get();
+        $transportId = $request->integer('transport_id') ?: null;
+        $direction = trim((string) $request->query('direction', ''));
+        $date = trim((string) $request->query('date', ''));
+        $search = trim((string) $request->query('q', ''));
+        $today = now()->toDateString();
+
+        $todayByRoute = DB::table('transport_boardings')
+            ->join('transport', 'transport.id', '=', 'transport_boardings.transport_id')
+            ->when($sid, fn ($q) => $q->where('transport.school_id', $sid))
+            ->when($linkedIds !== null, fn ($q) => empty($linkedIds) ? $q->whereRaw('1 = 0') : $q->whereIn('transport_boardings.student_id', $linkedIds))
+            ->whereDate('transport_boardings.boarding_date', $today)
+            ->select('transport_boardings.transport_id', DB::raw('COUNT(*) as cnt'))
+            ->groupBy('transport_boardings.transport_id')
+            ->pluck('cnt', 'transport_id');
+
+        $routes = DB::table('transport')
+            ->when($sid, fn ($q) => $q->where('school_id', $sid))
+            ->orderBy('name')
+            ->get()
+            ->map(function ($r) use ($todayByRoute) {
+                $r->today_count = (int) ($todayByRoute[$r->id] ?? 0);
+                return $r;
+            });
+
         $students = DB::table('students')
             ->when($sid, fn ($q) => $q->where('school_id', $sid))
             ->when($linkedIds !== null, fn ($q) => empty($linkedIds) ? $q->whereRaw('1 = 0') : $q->whereIn('id', $linkedIds))
             ->whereNull('deleted_at')
             ->orderBy('name')->get();
-        $boardings = DB::table('transport_boardings')
+
+        $baseBoardings = DB::table('transport_boardings')
             ->join('transport', 'transport.id', '=', 'transport_boardings.transport_id')
             ->join('students', 'students.id', '=', 'transport_boardings.student_id')
             ->when($sid, fn ($q) => $q->where('transport.school_id', $sid)->where('students.school_id', $sid))
-            ->when($linkedIds !== null, fn ($q) => empty($linkedIds) ? $q->whereRaw('1 = 0') : $q->whereIn('transport_boardings.student_id', $linkedIds))
-            ->select('transport_boardings.*', 'transport.name as route_name', 'students.name as student_name')
+            ->when($linkedIds !== null, fn ($q) => empty($linkedIds) ? $q->whereRaw('1 = 0') : $q->whereIn('transport_boardings.student_id', $linkedIds));
+
+        $summary = [
+            'total_routes' => $routes->count(),
+            'today_total' => (clone $baseBoardings)->whereDate('transport_boardings.boarding_date', $today)->count(),
+            'today_pickups' => (clone $baseBoardings)->whereDate('transport_boardings.boarding_date', $today)->where('transport_boardings.direction', 'Pickup')->count(),
+            'today_drops' => (clone $baseBoardings)->whereDate('transport_boardings.boarding_date', $today)->where('transport_boardings.direction', 'Drop')->count(),
+            'total_logs' => (clone $baseBoardings)->count(),
+        ];
+
+        $boardings = (clone $baseBoardings)
+            ->when($transportId, fn ($q) => $q->where('transport_boardings.transport_id', $transportId))
+            ->when($direction !== '', fn ($q) => $q->where('transport_boardings.direction', $direction))
+            ->when($date !== '', fn ($q) => $q->whereDate('transport_boardings.boarding_date', $date))
+            ->when($search !== '', function ($q) use ($search) {
+                $q->where(function ($sub) use ($search) {
+                    $sub->where('students.name', 'like', "%{$search}%")
+                        ->orWhere('students.admission', 'like', "%{$search}%")
+                        ->orWhere('transport.name', 'like', "%{$search}%")
+                        ->orWhere('transport.vehicle', 'like', "%{$search}%");
+                });
+            })
+            ->select('transport_boardings.*', 'transport.name as route_name', 'transport.vehicle as route_vehicle', 'transport.driver as route_driver', 'students.name as student_name', 'students.admission as student_admission')
             ->latest('transport_boardings.id')->get();
-        return view('suite.transport-boarding', compact('routes', 'students', 'boardings'));
+
+        if ($request->query('export') === 'csv') {
+            $headers = [
+                'Content-Type' => 'text/csv; charset=UTF-8',
+                'Content-Disposition' => 'attachment; filename="transport-boarding-' . now()->format('Y-m-d') . '.csv"',
+            ];
+            return response()->stream(function () use ($boardings) {
+                $out = fopen('php://output', 'w');
+                fputcsv($out, ['ID', 'Route', 'Vehicle', 'Student', 'Admission', 'Date', 'Direction', 'Status']);
+                foreach ($boardings as $row) {
+                    fputcsv($out, [
+                        $row->id,
+                        $row->route_name,
+                        $row->route_vehicle ?? '',
+                        $row->student_name,
+                        $row->student_admission ?? '',
+                        $row->boarding_date,
+                        $row->direction,
+                        $row->status,
+                    ]);
+                }
+                fclose($out);
+            }, 200, $headers);
+        }
+
+        return view('suite.transport-boarding', compact('routes', 'students', 'boardings', 'summary', 'transportId', 'direction', 'date', 'search'));
     }
 
     public function transportBoardStore(Request $request)
@@ -716,6 +1485,7 @@ class ExtendedSuiteController extends Controller
             'transport_id' => 'required|exists:transport,id',
             'student_id' => 'required|exists:students,id',
             'direction' => 'required|in:Pickup,Drop',
+            'boarding_date' => 'nullable|date',
         ]);
         $route = DB::table('transport')->find($data['transport_id']) ?? abort(404);
         $student = DB::table('students')->whereNull('deleted_at')->find($data['student_id']) ?? abort(404);
@@ -724,27 +1494,111 @@ class ExtendedSuiteController extends Controller
         if ((int) $route->school_id !== (int) $student->school_id) {
             abort(403, 'Route and student must belong to the same school.');
         }
-        DB::table('transport_boardings')->insert($data + [
-            'boarding_date' => now()->toDateString(),
+
+        $boardingDate = !empty($data['boarding_date']) ? $data['boarding_date'] : now()->toDateString();
+        $duplicate = DB::table('transport_boardings')
+            ->where('transport_id', $route->id)
+            ->where('student_id', $student->id)
+            ->whereDate('boarding_date', $boardingDate)
+            ->where('direction', $data['direction'])
+            ->exists();
+        if ($duplicate) {
+            return back()->withErrors(['transport' => "{$student->name} is already marked {$data['direction']} on {$route->name} for {$boardingDate}."]);
+        }
+
+        DB::table('transport_boardings')->insert([
+            'transport_id' => $route->id,
+            'student_id' => $student->id,
+            'direction' => $data['direction'],
+            'boarding_date' => $boardingDate,
             'status' => 'Boarded',
             'created_at' => now(),
             'updated_at' => now(),
         ]);
+        \App\Support\ActivityLog::record(
+            "Marked {$data['direction']} boarding for student #{$student->id} on route '{$route->name}'",
+            (int) $route->school_id
+        );
         return back()->with('status', 'Boarding marked.');
     }
 
-    public function hostelAllocations()
+    public function transportBoardDestroy(int $id)
+    {
+        $row = DB::table('transport_boardings')
+            ->join('transport', 'transport.id', '=', 'transport_boardings.transport_id')
+            ->where('transport_boardings.id', $id)
+            ->select('transport_boardings.*', 'transport.school_id')
+            ->first() ?? abort(404);
+        \App\Support\SchoolContext::enforce((int) $row->school_id);
+
+        DB::table('transport_boardings')->where('id', $id)->delete();
+        return back()->with('status', 'Boarding log deleted.');
+    }
+
+    public function hostelAllocations(Request $request)
     {
         $sid = \App\Support\SchoolContext::resolve();
+        $hostelId = $request->integer('hostel_id') ?: null;
+        $status = trim((string) $request->query('status', ''));
+        $search = trim((string) $request->query('q', ''));
+
         $hostels = DB::table('hostels')->when($sid, fn ($q) => $q->where('school_id', $sid))->orderBy('name')->get();
         $students = DB::table('students')->when($sid, fn ($q) => $q->where('school_id', $sid))->whereNull('deleted_at')->orderBy('name')->get();
-        $allocations = DB::table('hostel_allocations')
+
+        $totalBeds = (int) $hostels->sum('capacity');
+        $occupiedBeds = (int) $hostels->sum('occupied');
+
+        $baseAllocations = DB::table('hostel_allocations')
             ->join('hostels', 'hostels.id', '=', 'hostel_allocations.hostel_id')
             ->join('students', 'students.id', '=', 'hostel_allocations.student_id')
-            ->when($sid, fn ($q) => $q->where('hostels.school_id', $sid)->where('students.school_id', $sid))
-            ->select('hostel_allocations.*', 'hostels.name as hostel_name', 'students.name as student_name')
+            ->when($sid, fn ($q) => $q->where('hostels.school_id', $sid)->where('students.school_id', $sid));
+
+        $summary = [
+            'total_hostels' => $hostels->count(),
+            'total_beds' => $totalBeds,
+            'occupied_beds' => $occupiedBeds,
+            'available_beds' => max(0, $totalBeds - $occupiedBeds),
+            'active_residents' => (clone $baseAllocations)->where('hostel_allocations.status', 'Active')->count(),
+        ];
+
+        $allocations = (clone $baseAllocations)
+            ->when($hostelId, fn ($q) => $q->where('hostel_allocations.hostel_id', $hostelId))
+            ->when($status !== '', fn ($q) => $q->where('hostel_allocations.status', $status))
+            ->when($search !== '', function ($q) use ($search) {
+                $q->where(function ($sub) use ($search) {
+                    $sub->where('students.name', 'like', "%{$search}%")
+                        ->orWhere('students.admission', 'like', "%{$search}%")
+                        ->orWhere('hostels.name', 'like', "%{$search}%")
+                        ->orWhere('hostel_allocations.bed_number', 'like', "%{$search}%");
+                });
+            })
+            ->select('hostel_allocations.*', 'hostels.name as hostel_name', 'hostels.room_type as room_type', 'students.name as student_name', 'students.admission as student_admission')
             ->latest('hostel_allocations.id')->get();
-        return view('suite.hostel-allocations', compact('hostels', 'students', 'allocations'));
+
+        if ($request->query('export') === 'csv') {
+            $headers = [
+                'Content-Type' => 'text/csv; charset=UTF-8',
+                'Content-Disposition' => 'attachment; filename="hostel-allocations-' . now()->format('Y-m-d') . '.csv"',
+            ];
+            return response()->stream(function () use ($allocations) {
+                $out = fopen('php://output', 'w');
+                fputcsv($out, ['ID', 'Hostel & Room', 'Student', 'Admission', 'Bed Number', 'Allocated At', 'Status']);
+                foreach ($allocations as $row) {
+                    fputcsv($out, [
+                        $row->id,
+                        $row->hostel_name,
+                        $row->student_name,
+                        $row->student_admission ?? '',
+                        $row->bed_number,
+                        $row->allocated_at,
+                        $row->status,
+                    ]);
+                }
+                fclose($out);
+            }, 200, $headers);
+        }
+
+        return view('suite.hostel-allocations', compact('hostels', 'students', 'allocations', 'summary', 'hostelId', 'status', 'search'));
     }
 
     public function hostelAllocate(Request $request)
@@ -819,18 +1673,140 @@ class ExtendedSuiteController extends Controller
         return back()->with('status', 'Hostel bed allocated.');
     }
 
-    public function promotions()
+    public function hostelVacate(int $id)
+    {
+        $alloc = DB::table('hostel_allocations')
+            ->join('hostels', 'hostels.id', '=', 'hostel_allocations.hostel_id')
+            ->where('hostel_allocations.id', $id)
+            ->select('hostel_allocations.*', 'hostels.school_id', 'hostels.name as hostel_name')
+            ->first() ?? abort(404);
+        \App\Support\SchoolContext::enforce((int) $alloc->school_id);
+
+        $vacated = DB::transaction(function () use ($id, $alloc) {
+            $locked = DB::table('hostel_allocations')->where('id', $id)->lockForUpdate()->first() ?? abort(404);
+            if ($locked->status !== 'Active') {
+                return false;
+            }
+
+            DB::table('hostel_allocations')->where('id', $id)->update([
+                'status' => 'Vacated',
+                'updated_at' => now(),
+            ]);
+
+            DB::table('hostels')
+                ->where('id', $locked->hostel_id)
+                ->where('occupied', '>', 0)
+                ->decrement('occupied');
+
+            \App\Support\ActivityLog::record(
+                "Vacated bed '{$locked->bed_number}' in '{$alloc->hostel_name}' (allocation #{$id})",
+                (int) $alloc->school_id
+            );
+
+            return true;
+        });
+
+        if (!$vacated) {
+            return back()->with('status', 'This bed allocation is already vacated.');
+        }
+
+        return back()->with('status', 'Bed vacated and occupancy updated.');
+    }
+
+    public function hostelDestroy(int $id)
+    {
+        $alloc = DB::table('hostel_allocations')
+            ->join('hostels', 'hostels.id', '=', 'hostel_allocations.hostel_id')
+            ->where('hostel_allocations.id', $id)
+            ->select('hostel_allocations.*', 'hostels.school_id')
+            ->first() ?? abort(404);
+        \App\Support\SchoolContext::enforce((int) $alloc->school_id);
+
+        DB::transaction(function () use ($id, $alloc) {
+            $locked = DB::table('hostel_allocations')->where('id', $id)->lockForUpdate()->first();
+            if (!$locked) {
+                return;
+            }
+            if ($locked->status === 'Active') {
+                DB::table('hostels')->where('id', $locked->hostel_id)->where('occupied', '>', 0)->decrement('occupied');
+            }
+            DB::table('hostel_allocations')->where('id', $id)->delete();
+            \App\Support\ActivityLog::record("Deleted hostel allocation #{$id}", (int) $alloc->school_id);
+        });
+
+        return back()->with('status', 'Hostel allocation record deleted.');
+    }
+
+    public function promotions(Request $request)
     {
         $sid = \App\Support\SchoolContext::resolve();
         $schools = DB::table('schools')->when($sid, fn ($q) => $q->where('id', $sid))->orderBy('name')->get();
-        $classes = DB::table('classes')->when($sid, fn ($q) => $q->where('school_id', $sid))->orderBy('name')->get();
+
+        $studentCounts = DB::table('students')
+            ->when($sid, fn ($q) => $q->where('school_id', $sid))
+            ->whereNull('deleted_at')
+            ->select('class_id', DB::raw('COUNT(*) as cnt'))
+            ->groupBy('class_id')
+            ->pluck('cnt', 'class_id');
+
+        $classes = DB::table('classes')
+            ->leftJoin('schools', 'schools.id', '=', 'classes.school_id')
+            ->when($sid, fn ($q) => $q->where('classes.school_id', $sid))
+            ->select('classes.*', 'schools.name as school_name')
+            ->orderBy('classes.name')
+            ->get()
+            ->map(function ($c) use ($studentCounts) {
+                $c->student_count = (int) ($studentCounts[$c->id] ?? 0);
+                return $c;
+            });
+
         $history = DB::table('student_promotions')
             ->join('classes as fc', 'fc.id', '=', 'student_promotions.from_class_id')
             ->join('classes as tc', 'tc.id', '=', 'student_promotions.to_class_id')
+            ->leftJoin('schools', 'schools.id', '=', 'student_promotions.school_id')
             ->when($sid, fn ($q) => $q->where('student_promotions.school_id', $sid))
-            ->select('student_promotions.*', 'fc.name as from_class', 'tc.name as to_class')
-            ->latest('student_promotions.id')->get();
-        return view('suite.promotions', compact('schools', 'classes', 'history'));
+            ->select('student_promotions.*', 'fc.name as from_class', 'tc.name as to_class', 'schools.name as school_name')
+            ->latest('student_promotions.id')
+            ->get()
+            ->map(function ($h) {
+                $ids = json_decode($h->student_ids, true);
+                $h->student_count = is_array($ids) ? count($ids) : 0;
+                return $h;
+            });
+
+        if ($request->query('export') === 'csv') {
+            $headers = [
+                'Content-Type' => 'text/csv; charset=UTF-8',
+                'Content-Disposition' => 'attachment; filename="student-promotions-' . now()->format('Y-m-d') . '.csv"',
+            ];
+            return response()->stream(function () use ($history) {
+                $out = fopen('php://output', 'w');
+                fputcsv($out, ['ID', 'School', 'From Class', 'To Class', 'Students Promoted', 'Promoted By', 'Status', 'Created At', 'Undone At']);
+                foreach ($history as $row) {
+                    fputcsv($out, [
+                        $row->id,
+                        $row->school_name ?? '',
+                        $row->from_class,
+                        $row->to_class,
+                        $row->student_count,
+                        $row->promoted_by,
+                        $row->undone_at ? 'Undone' : 'Active',
+                        $row->created_at,
+                        $row->undone_at ?? '',
+                    ]);
+                }
+                fclose($out);
+            }, 200, $headers);
+        }
+
+        $summary = [
+            'total_classes' => $classes->count(),
+            'active_students' => (int) $studentCounts->sum(),
+            'active_batches' => $history->whereNull('undone_at')->count(),
+            'students_promoted' => (int) $history->whereNull('undone_at')->sum('student_count'),
+        ];
+
+        return view('suite.promotions', compact('schools', 'classes', 'history', 'summary'));
     }
 
     public function promoteStore(Request $request)
@@ -839,6 +1815,8 @@ class ExtendedSuiteController extends Controller
             'school_id' => 'required|exists:schools,id',
             'from_class_id' => 'required|exists:classes,id',
             'to_class_id' => 'required|exists:classes,id|different:from_class_id',
+            'student_ids' => 'nullable|array',
+            'student_ids.*' => 'integer',
         ]);
         \App\Support\SchoolContext::enforce((int) $data['school_id']);
         $fromClass = DB::table('classes')->find($data['from_class_id']) ?? abort(404);
@@ -846,8 +1824,17 @@ class ExtendedSuiteController extends Controller
         if ((int) $fromClass->school_id !== (int) $data['school_id'] || (int) $toClass->school_id !== (int) $data['school_id']) {
             abort(403, 'Source and target classes must belong to the selected school.');
         }
-        $studentIds = DB::table('students')->where('school_id', $data['school_id'])
-            ->where('class_id', $data['from_class_id'])->whereNull('deleted_at')->pluck('id')->all();
+
+        $query = DB::table('students')
+            ->where('school_id', $data['school_id'])
+            ->where('class_id', $data['from_class_id'])
+            ->whereNull('deleted_at');
+
+        if (!empty($data['student_ids'])) {
+            $query->whereIn('id', array_map('intval', $data['student_ids']));
+        }
+
+        $studentIds = $query->pluck('id')->all();
         if (empty($studentIds)) {
             return back()->withErrors(['promotion' => 'No active students found in the source class.']);
         }
@@ -857,7 +1844,10 @@ class ExtendedSuiteController extends Controller
                 ->whereIn('id', $studentIds)
                 ->update(['class_id' => $data['to_class_id'], 'updated_at' => now()]);
 
-            $promoId = DB::table('student_promotions')->insertGetId($data + [
+            $promoId = DB::table('student_promotions')->insertGetId([
+                'school_id' => $data['school_id'],
+                'from_class_id' => $data['from_class_id'],
+                'to_class_id' => $data['to_class_id'],
                 'student_ids' => json_encode($studentIds),
                 'promoted_by' => Auth::user()->name,
                 'created_at' => now(),
@@ -980,36 +1970,89 @@ class ExtendedSuiteController extends Controller
         return back()->with('status', "Fee #{$id} reverted to Pending (Reason: {$data['reason']}).");
     }
 
-    public function smartAttendance()
+    public function smartAttendance(Request $request)
     {
         $sid = \App\Support\SchoolContext::resolve();
         $students = DB::table('students')->when($sid, fn ($q) => $q->where('school_id', $sid))->whereNull('deleted_at')->orderBy('name')->get();
         $devices = DB::table('biometric_devices')->when($sid, fn ($q) => $q->where('school_id', $sid))->orderBy('name')->get();
-        $logs = DB::table('biometric_logs')
+
+        $baseLogs = DB::table('biometric_logs')
             ->leftJoin('students', 'students.id', '=', 'biometric_logs.student_id')
-            ->when($sid, fn ($q) => $q->where('biometric_logs.school_id', $sid))
-            ->select('biometric_logs.*', 'students.name as student_name')
+            ->when($sid, fn ($q) => $q->where('biometric_logs.school_id', $sid));
+
+        $today = today('Asia/Kolkata')->toDateString();
+        $summary = [
+            'total_punches' => (clone $baseLogs)->count(),
+            'today_punches' => (clone $baseLogs)->whereDate('biometric_logs.punched_at', $today)->count(),
+            'qr_punches' => (clone $baseLogs)->where('biometric_logs.punch_mode', 'QR')->count(),
+            'devices' => $devices->count(),
+        ];
+
+        $logsQuery = (clone $baseLogs)
+            ->when($request->filled('punch_mode') && in_array($request->query('punch_mode'), ['QR', 'Fingerprint', 'Face'], true), fn ($q) => $q->where('biometric_logs.punch_mode', $request->query('punch_mode')))
+            ->when($request->filled('day') && preg_match('/^\d{4}-\d{2}-\d{2}$/', (string) $request->query('day')), fn ($q) => $q->whereDate('biometric_logs.punched_at', $request->query('day')))
+            ->when($request->filled('q'), function ($q) use ($request) {
+                $term = '%' . trim((string) $request->query('q')) . '%';
+                $q->where(fn ($sub) => $sub->whereLike('students.name', $term)->orWhereLike('students.admission', $term)->orWhereLike('biometric_logs.device_serial', $term));
+            });
+
+        $logs = $logsQuery
+            ->select('biometric_logs.*', 'students.name as student_name', 'students.admission as student_admission')
             ->latest('biometric_logs.id')->limit(30)->get();
-        return view('suite.smart-attendance', compact('students', 'devices', 'logs'));
+
+        if ($request->query('export') === 'csv') {
+            $headers = [
+                'Content-Type' => 'text/csv; charset=UTF-8',
+                'Content-Disposition' => 'attachment; filename="smart-attendance-' . now()->format('Y-m-d') . '.csv"',
+            ];
+            return response()->stream(function () use ($logs) {
+                $out = fopen('php://output', 'w');
+                fputcsv($out, ['ID', 'Student', 'Admission', 'Device Serial', 'Mode', 'Punched At']);
+                foreach ($logs as $row) {
+                    fputcsv($out, [
+                        $row->id,
+                        $row->student_name ?? 'Unknown',
+                        $row->student_admission ?? '',
+                        $row->device_serial,
+                        $row->punch_mode,
+                        $row->punched_at,
+                    ]);
+                }
+                fclose($out);
+            }, 200, $headers);
+        }
+
+        $q = trim((string) $request->query('q', ''));
+        $passStudents = $q !== ''
+            ? $students->filter(fn ($s) => stripos((string) $s->name, $q) !== false || stripos((string) $s->admission, $q) !== false)->take(24)
+            : $students->take(24);
+
+        return view('suite.smart-attendance', compact('students', 'passStudents', 'devices', 'logs', 'summary'));
     }
 
     public function qrCheckin(Request $request)
     {
         $data = $request->validate([
-            'admission' => 'required|string',
+            'admission' => 'required|string|max:120',
             'punch_mode' => 'required|in:QR,Fingerprint,Face',
+            'device_serial' => 'nullable|string|max:80',
         ]);
+
+        $admission = trim((string) $data['admission']);
+        if (preg_match('/^(?:ADM|QR|STUDENT)\s*:\s*(.+)$/i', $admission, $m)) {
+            $admission = trim($m[1]);
+        }
 
         $sid = \App\Support\SchoolContext::resolve();
         $student = DB::table('students')
             ->when($sid, fn ($q) => $q->where('school_id', $sid))
-            ->where('admission', $data['admission'])
+            ->where('admission', $admission)
             ->whereNull('deleted_at')
             ->first();
 
         if (!$student && $sid !== null) {
             $existsElsewhere = DB::table('students')
-                ->where('admission', $data['admission'])
+                ->where('admission', $admission)
                 ->whereNull('deleted_at')
                 ->exists();
             if ($existsElsewhere) {
@@ -1018,16 +2061,27 @@ class ExtendedSuiteController extends Controller
         }
 
         if (!$student) {
-            return back()->withErrors(['qr' => "Student admission '{$data['admission']}' not found."]);
+            return back()->withErrors(['qr' => "Student admission '{$admission}' not found."]);
         }
 
         \App\Support\SchoolContext::enforce((int) $student->school_id);
 
-        DB::transaction(function () use ($student, $data) {
+        $deviceSerial = trim((string) ($data['device_serial'] ?? ''));
+        if ($deviceSerial !== '') {
+            $dev = DB::table('biometric_devices')
+                ->where('school_id', $student->school_id)
+                ->where('serial_number', $deviceSerial)
+                ->first();
+            $deviceSerial = $dev ? $dev->serial_number : $data['punch_mode'].'-GATE-01';
+        } else {
+            $deviceSerial = $data['punch_mode'].'-GATE-01';
+        }
+
+        DB::transaction(function () use ($student, $data, $deviceSerial) {
             DB::table('biometric_logs')->insert([
                 'school_id' => $student->school_id,
                 'student_id' => $student->id,
-                'device_serial' => $data['punch_mode'].'-GATE-01',
+                'device_serial' => $deviceSerial,
                 'punch_mode' => $data['punch_mode'],
                 'punched_at' => now(),
                 'created_at' => now(),
@@ -1044,6 +2098,15 @@ class ExtendedSuiteController extends Controller
         });
 
         return back()->with('status', "{$student->name} marked Present via {$data['punch_mode']}.");
+    }
+
+    public function smartAttendanceDestroy(int $id)
+    {
+        $log = DB::table('biometric_logs')->find($id) ?? abort(404);
+        \App\Support\SchoolContext::enforce((int) $log->school_id);
+
+        DB::table('biometric_logs')->where('id', $id)->delete();
+        return back()->with('status', 'Attendance punch log deleted.');
     }
 
     public function publicWebsite(string $subdomain)
