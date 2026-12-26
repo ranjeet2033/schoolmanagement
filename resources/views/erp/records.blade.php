@@ -30,7 +30,7 @@
         @endif
         @if($module === 'attendance')
             <a class="button secondary" href="{{ route('suite.smart-attendance') }}">QR &amp; Biometric</a>
-            @if(auth()->user()->hasPermission('reports.view'))<a class="button secondary" href="{{ route('platform.reports.attendance-trends') }}">Attendance Trends</a>@endif
+            @if(auth()->user()->hasPermission('reports.attendance-trends'))<a class="button secondary" href="{{ route('platform.reports.attendance-trends') }}">Attendance Trends</a>@endif
         @endif
         @if($module === 'exams')
             @if(auth()->user()->hasPermission('module.results'))<a class="button secondary" href="{{ route('erp.index', 'results') }}">Results</a>@endif
@@ -138,7 +138,7 @@
         @if($module === 'kb_articles')
             <a class="button secondary" href="{{ route('suite.ai-assistant') }}">AI Helpdesk</a>
         @endif
-        <a class="button secondary" href="{{ route('erp.export', ['module'=>$module] + request()->only('q', 'school', 'class_id', 'status', 'position', 'day', 'staff_id', 'time_filter', 'exam_id', 'material_type', 'blood_group', 'has_allergies', 'meeting_date', 'participant', 'question_type', 'level', 'platform', 'availability', 'source', 'audience', 'entry_type', 'payment_mode', 'from', 'to', 'pay_month', 'room_type', 'category', 'visit_date', 'lab_type', 'rsvp_status', 'graduation_year', 'section_type', 'device_type', 'parent_consent', 'low_stock')) }}">Export CSV</a>
+        <a class="button secondary" href="{{ route('erp.export', ['module'=>$module] + request()->only('q', 'school', 'class_id', 'status', 'position', 'day', 'staff_id', 'time_filter', 'exam_id', 'material_type', 'blood_group', 'has_allergies', 'meeting_date', 'participant', 'question_type', 'level', 'platform', 'availability', 'source', 'audience', 'entry_type', 'payment_mode', 'from', 'to', 'pay_month', 'room_type', 'category', 'visit_date', 'lab_type', 'rsvp_status', 'graduation_year', 'section_type', 'device_type', 'parent_consent', 'low_stock', 'overdue')) }}">Export CSV</a>
         @if(auth()->user()->hasPermission('records.write'))
             <a class="button primary" href="{{ route('erp.index', ['module'=>$module, 'new'=>1]) }}#record-form"><x-erp-icon name="plus"/> Add record</a>
         @endif
@@ -507,7 +507,11 @@
             @php
                 $isNullable = is_string($type) && str_starts_with($type, '?');
                 $cleanType = $isNullable ? substr($type, 1) : $type;
-                $value = old($field, $editing?->$field);
+                $default = $editing?->$field;
+                if (!$editing && $field === 'school_id') {
+                    $default = \App\Support\SchoolContext::resolve();
+                }
+                $value = old($field, $default);
                 if (!$editing && $module === 'chat_messages' && ($value === null || $value === '')) {
                     if ($field === 'sender_name') $value = auth()->user()?->name;
                     elseif ($field === 'recipient_name' && request()->filled('reply_to')) $value = request('reply_to');
@@ -1098,3 +1102,6 @@
     @if($records->hasPages())<div class="pagination">{{ $records->links() }}</div>@endif
 </section>
 @endsection
+
+
+

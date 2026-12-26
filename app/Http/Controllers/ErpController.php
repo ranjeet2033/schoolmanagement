@@ -173,23 +173,28 @@ class ErpController extends Controller
             return redirect()->route('login')->withErrors(['email' => $err]);
         }
 
-        DB::transaction(function () use ($user, $invite, $data) {
+        $password = \Illuminate\Support\Facades\Hash::make($data['password']);
+
+        DB::transaction(function () use ($user, $invite, $password) {
+            $acceptedAt = now();
+            $claimed = DB::table('admin_invitations')
+                ->where('id', $invite->id)
+                ->whereNull('used_at')
+                ->where('expires_at', '>', $acceptedAt)
+                ->update(['used_at' => $acceptedAt, 'updated_at' => $acceptedAt]);
+            abort_unless($claimed === 1, 404, 'This invitation link is invalid, already used, or expired.');
+
             $user->forceFill([
-                'password' => \Illuminate\Support\Facades\Hash::make($data['password']),
+                'password' => $password,
                 'remember_token' => null,
             ])->save();
 
-            DB::table('admin_invitations')->where('id', $invite->id)->update([
-                'used_at' => now(),
-                'updated_at' => now(),
+            DB::table('erp_activity')->insert([
+                'actor' => $user->name,
+                'event' => "Activated School Admin account via invitation ({$invite->school_name})",
+                'created_at' => $acceptedAt,
             ]);
-        });
-
-        DB::table('erp_activity')->insert([
-            'actor' => $user->name,
-            'event' => "Activated School Admin account via invitation ({$invite->school_name})",
-            'created_at' => now(),
-        ]);
+        }, 3);
 
         return redirect()->route('login')->with('status', 'Password set successfully. Please sign in with your email and new password.');
     }
@@ -693,10 +698,14 @@ class ErpController extends Controller
         }
         $search = trim((string) $request->query('q', ''));
         if ($search !== '') {
-            $query->where(function ($query) use ($fields, $search) {
+            $pattern = '%'.$search.'%';
+            $query->where(function ($query) use ($fields, $pattern, $search) {
                 foreach ($fields as $field => [, $type]) {
+                    $type = is_string($type) ? ltrim($type, '?') : $type;
                     if (is_array($type) || in_array($type, ['text', 'email', 'textarea', 'date'], true)) {
-                        $query->orWhereLike($field, '%'.$search.'%');
+                        $query->orWhereLike($field, $pattern);
+                    } elseif (is_string($type) && str_starts_with($type, '@')) {
+                        $query->orWhereIn($field, DB::table(substr($type, 1))->select('id')->whereLike('name', $pattern));
                     }
                 }
                 if (ctype_digit($search)) {
@@ -719,7 +728,7 @@ class ErpController extends Controller
         if ($editing && !Auth::user()?->hasPermission('records.write')) {
             abort(403, 'You do not have permission to edit records.');
         }
-        if ($editing && isset($editing->school_id) && ($sid = $this->scopedSchoolId()) && (int) $editing->school_id !== $sid) {
+        if ($editing && property_exists($editing, 'school_id') && ($sid = $this->scopedSchoolId()) && (int) $editing->school_id !== $sid) {
             abort(403, 'You cannot access records from another school.');
         }
         $linkedIds = Auth::user()?->linkedStudentIds();
@@ -1586,11 +1595,11 @@ class ErpController extends Controller
             DB::transaction(function () use ($module, $id, $data, $title) {
                 $record = $id ? DB::table($module)->lockForUpdate()->find($id) : null;
                 abort_if($id && !$record, 404);
-                if ($record && isset($record->school_id) && ($sid = $this->scopedSchoolId()) && (int) $record->school_id !== $sid) {
+                if ($record && property_exists($record, 'school_id') && ($sid = $this->scopedSchoolId()) && (int) $record->school_id !== $sid) {
                     abort(403, 'You cannot modify records from another school.');
                 }
 
-                if ($record && isset($data['school_id']) && (int) $record->school_id !== (int) $data['school_id']) {
+                if ($record && array_key_exists('school_id', $data) && (int) $record->school_id !== (int) $data['school_id']) {
                     throw ValidationException::withMessages(['school_id' => 'The school cannot be changed after creating a record.']);
                 }
                 if ($module === 'results') {
@@ -1859,7 +1868,7 @@ class ErpController extends Controller
             DB::transaction(function () use ($module, $id, $title) {
                 if ($sid = $this->scopedSchoolId()) {
                     $row = DB::table($module)->find($id);
-                    if ($row && isset($row->school_id) && (int) $row->school_id !== $sid) {
+                    if ($row && property_exists($row, 'school_id') && (int) $row->school_id !== $sid) {
                         abort(403, 'You cannot delete records from another school.');
                     }
                 }
@@ -1942,6 +1951,9 @@ class ErpController extends Controller
         \App\Support\ActivityLog::record($event, $schoolId);
     }
 }
+
+
+
 
 
 

@@ -11,6 +11,7 @@
 <div class="grid-sidebar">
     <section class="card">
         <header class="card-header"><div><h2>Take Exam</h2></div></header>
+        @if($canSubmit)
         <form method="post" action="{{ route('suite.exams.submit', $exam->id) }}" class="card-body">
             @csrf
             @if(!$isStaffReviewer && $students->count() === 1)
@@ -45,6 +46,9 @@
                 <button type="submit" class="button btn-orange">Submit &amp; Auto-Grade</button>
             @endif
         </form>
+        @else
+            <p class="empty">This exam is not accepting submissions.</p>
+        @endif
     </section>
 
     <section class="card" style="align-self:start">

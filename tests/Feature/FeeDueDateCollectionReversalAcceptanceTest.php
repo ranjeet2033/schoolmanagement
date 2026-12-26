@@ -111,6 +111,13 @@ class FeeDueDateCollectionReversalAcceptanceTest extends TestCase
             ->assertSee('10 Jul, 2026')
             ->assertSee('Due: 01 Jul, 2026');
 
+        foreach (['collect', 'transactions', 'online'] as $tab) {
+            $this->get(route('suite.fees.workspace', ['tab' => $tab, 'student_id' => $this->studentA]))
+                ->assertOk()
+                ->assertSee('data-fee-reversal="'.route('suite.fees.revert', $feeA).'"', false)
+                ->assertSee('<textarea name="reason" rows="3" maxlength="255" required', false);
+        }
+
         // Reverse on 12 July 2026
         Carbon::setTestNow(Carbon::create(2026, 7, 12, 14, 15, 0, 'Asia/Kolkata'));
         $this->post(route('suite.fees.revert', $feeA), ['reason' => 'Cheque bounced'])
@@ -204,7 +211,7 @@ class FeeDueDateCollectionReversalAcceptanceTest extends TestCase
     {
         Carbon::setTestNow(Carbon::create(2026, 7, 10, 12, 0, 0, 'Asia/Kolkata'));
 
-        DB::table('fees')->insert([
+        $feeId = DB::table('fees')->insertGetId([
             'school_id' => $this->schoolA,
             'student_id' => $this->studentA,
             'name' => 'Legacy June Fee',
@@ -220,7 +227,7 @@ class FeeDueDateCollectionReversalAcceptanceTest extends TestCase
 
         $this->get(route('suite.fees.workspace', ['tab' => 'transactions']))
             ->assertOk()
-            ->assertSee('RCPT-2026-0001')
+            ->assertSee('RCPT-2026-'.str_pad((string) $feeId, 4, '0', STR_PAD_LEFT))
             ->assertSee('Unknown')
             ->assertSee('Due: 10 Jul, 2026');
 
@@ -230,3 +237,4 @@ class FeeDueDateCollectionReversalAcceptanceTest extends TestCase
         $dash->assertViewHas('totalCollected', 4000.0);
     }
 }
+

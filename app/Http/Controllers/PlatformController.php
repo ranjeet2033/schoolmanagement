@@ -92,34 +92,35 @@ class PlatformController extends Controller
 
         // Hub tools
         $hubTools = [
-            ['Schools', 'school', 'cyan', 'Schools', route('platform.schools')],
-            ['Add School', 'plus', 'blue', 'Schools', route('platform.schools', ['new' => 1])],
-            ['Team', 'users', 'violet', 'Admin', route('platform.team')],
-            ['Support Desk', 'support', 'rose', 'Admin', route('platform.tickets')],
-            ['Plans', 'package', 'blue', 'Billing', route('platform.plans')],
-            ['Plan Add-ons', 'puzzle', 'amber', 'Billing', route('platform.addons')],
-            ['Billing', 'wallet', 'green', 'Billing', route('platform.billing')],
-            ['Comms Wallet', 'mail', 'teal', 'Billing', route('platform.comms')],
-            ['Templates', 'file', 'violet', 'Content', route('platform.templates')],
-            ['Reports', 'chart', 'cyan', 'Admin', route('reports')],
-            ['Settings Hub', 'settings', 'green', 'Server', route('platform.settings')],
-            ['API Docs', 'code', 'rose', 'Server', route('platform.api-docs')],
-            ['Classes', 'layers', 'violet', 'Schools', route('erp.index', 'classes')],
-            ['Students', 'users', 'blue', 'Schools', route('erp.index', 'students')],
-            ['Staff', 'badge', 'teal', 'Schools', route('erp.index', 'staff')],
-            ['Attendance', 'check', 'green', 'Schools', route('erp.index', 'attendance')],
-            ['Exams', 'file', 'amber', 'Schools', route('erp.index', 'exams')],
-            ['Fees', 'wallet', 'green', 'Billing', route('erp.index', 'fees')],
-            ['Library', 'book', 'teal', 'Content', route('erp.index', 'library')],
-            ['Transport', 'bus', 'amber', 'Schools', route('erp.index', 'transport')],
-            ['Notices', 'bell', 'rose', 'Content', route('erp.index', 'notices')],
-            ['My Profile', 'user', 'violet', 'Admin', route('platform.profile')],
+            ['Schools', 'school', 'cyan', 'Schools', route('platform.schools'), 'platform.schools'],
+            ['Add School', 'plus', 'blue', 'Schools', route('platform.schools', ['new' => 1]), 'platform.schools'],
+            ['Team', 'users', 'violet', 'Admin', route('platform.team'), 'platform.team'],
+            ['Support Desk', 'support', 'rose', 'Admin', route('platform.tickets'), 'platform.tickets'],
+            ['Plans', 'package', 'blue', 'Billing', route('platform.plans'), 'platform.plans'],
+            ['Plan Add-ons', 'puzzle', 'amber', 'Billing', route('platform.addons'), 'platform.addons'],
+            ['Billing', 'wallet', 'green', 'Billing', route('platform.billing'), 'platform.billing'],
+            ['Comms Wallet', 'mail', 'teal', 'Billing', route('platform.comms'), 'platform.comms'],
+            ['Templates', 'file', 'violet', 'Content', route('platform.templates'), 'platform.templates'],
+            ['Reports', 'chart', 'cyan', 'Admin', route('reports'), 'reports.view'],
+            ['Settings Hub', 'settings', 'green', 'Server', route('platform.settings'), 'platform.settings'],
+            ['API Docs', 'code', 'rose', 'Server', route('platform.api-docs'), 'platform.api-docs'],
+            ['Classes', 'layers', 'violet', 'Schools', route('erp.index', 'classes'), 'module.classes'],
+            ['Students', 'users', 'blue', 'Schools', route('erp.index', 'students'), 'module.students'],
+            ['Staff', 'badge', 'teal', 'Schools', route('erp.index', 'staff'), 'module.staff'],
+            ['Attendance', 'check', 'green', 'Schools', route('erp.index', 'attendance'), 'module.attendance'],
+            ['Exams', 'file', 'amber', 'Schools', route('erp.index', 'exams'), 'module.exams'],
+            ['Fees', 'wallet', 'green', 'Billing', route('erp.index', 'fees'), 'module.fees'],
+            ['Library', 'book', 'teal', 'Content', route('erp.index', 'library'), 'module.library'],
+            ['Transport', 'bus', 'amber', 'Schools', route('erp.index', 'transport'), 'module.transport'],
+            ['Notices', 'bell', 'rose', 'Content', route('erp.index', 'notices'), 'module.notices'],
+            ['My Profile', 'user', 'violet', 'Admin', route('platform.profile'), null],
         ];
+        $hubTools = array_filter($hubTools, fn (array $tool) => $tool[5] === null || $user->hasPermission($tool[5]));
 
         // Recent Laravel log errors
         $logErrors = [];
         $logFile = storage_path('logs/laravel.log');
-        if (is_file($logFile)) {
+        if ($user->hasPermission('platform.settings') && is_file($logFile)) {
             $lines = @file($logFile, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [];
             foreach (array_reverse($lines) as $line) {
                 if (str_contains($line, '.ERROR:')) {
@@ -831,37 +832,39 @@ class PlatformController extends Controller
 
     public function schoolInvoicePay(Request $request, int $id, int $invoiceId)
     {
-        $invoice = DB::table('invoices')->where('school_id', $id)->find($invoiceId) ?? abort(404);
-        if ($invoice->status === 'Cancelled') {
-            return back()->withErrors(['invoice' => 'Cancelled invoices cannot be paid.']);
-        }
-        if ($invoice->status === 'Paid') {
-            return back()->with('status', "Invoice {$invoice->invoice_number} is already Paid.");
-        }
-
         $data = $request->validate([
             'payment_amount' => 'nullable|numeric|min:0.01',
             'payment_method' => 'nullable|string|max:60',
         ]);
 
-        $existingPaid = \App\Support\InvoiceBilling::collectedAmount($invoice);
-        $remaining = max(0.0, (float) $invoice->total_amount - $existingPaid);
-        $increment = isset($data['payment_amount'])
-            ? min($remaining, (float) $data['payment_amount'])
-            : $remaining;
-        $reconciled = \App\Support\InvoiceBilling::reconcile((float) $invoice->total_amount, $existingPaid + $increment);
+        return DB::transaction(function () use ($id, $invoiceId, $data) {
+            $invoice = DB::table('invoices')->where('school_id', $id)->lockForUpdate()->find($invoiceId) ?? abort(404);
+            if ($invoice->status === 'Cancelled') {
+                return back()->withErrors(['invoice' => 'Cancelled invoices cannot be paid.']);
+            }
+            if ($invoice->status === 'Paid') {
+                return back()->with('status', "Invoice {$invoice->invoice_number} is already Paid.");
+            }
 
-        DB::table('invoices')->where('id', $invoiceId)->update([
-            'status' => $reconciled['status'],
-            'paid_amount' => $reconciled['paid_amount'],
-            'paid_at' => now(),
-            'payment_method' => $data['payment_method'] ?? ($invoice->payment_method ?: 'Manual / Admin'),
-            'updated_at' => now(),
-        ]);
+            $existingPaid = \App\Support\InvoiceBilling::collectedAmount($invoice);
+            $remaining = max(0.0, (float) $invoice->total_amount - $existingPaid);
+            $increment = isset($data['payment_amount'])
+                ? min($remaining, (float) $data['payment_amount'])
+                : $remaining;
+            $reconciled = \App\Support\InvoiceBilling::reconcile((float) $invoice->total_amount, $existingPaid + $increment);
 
-        $actionLabel = $reconciled['status'] === 'Paid' ? 'Paid' : 'Partial (₹' . number_format($reconciled['paid_amount'], 2) . ')';
-        $this->activity("Marked invoice {$invoice->invoice_number} as {$actionLabel}");
-        return back()->with('status', "Invoice {$invoice->invoice_number} updated to {$reconciled['status']}.");
+            DB::table('invoices')->where('id', $invoiceId)->update([
+                'status' => $reconciled['status'],
+                'paid_amount' => $reconciled['paid_amount'],
+                'paid_at' => now(),
+                'payment_method' => $data['payment_method'] ?? ($invoice->payment_method ?: 'Manual / Admin'),
+                'updated_at' => now(),
+            ]);
+
+            $actionLabel = $reconciled['status'] === 'Paid' ? 'Paid' : 'Partial (₹' . number_format($reconciled['paid_amount'], 2) . ')';
+            $this->activity("Marked invoice {$invoice->invoice_number} as {$actionLabel}");
+            return back()->with('status', "Invoice {$invoice->invoice_number} updated to {$reconciled['status']}.");
+        }, 3);
     }
 
     // ─── EDIT SCHOOL & ACTIONS ──────────────────────────────────────────────────
@@ -2299,3 +2302,5 @@ class PlatformController extends Controller
         return view('platform.reports.communications', compact('logs', 'schools', 'totalSent', 'totalFailed', 'byChannel'));
     }
 }
+
+

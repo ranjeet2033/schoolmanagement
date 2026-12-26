@@ -175,6 +175,23 @@ class OnlineExamAccessAcceptanceTest extends TestCase
             ->assertSee('4 / 6')
             ->assertDontSee('Peer Student');
 
+        DB::table('online_exams')->where('id', $examId)->update(['status' => 'Closed']);
+        $this->get(route('suite.exams.attempt', $examId))
+            ->assertOk()
+            ->assertSee('4 / 6')
+            ->assertDontSee('Submit & Auto-Grade');
+        $this->post(route('suite.exams.submit', $examId), ['answers' => [$q1 => 'B']])->assertForbidden();
+
+        DB::table('online_exams')->where('id', $examId)->update(['status' => 'Draft']);
+        $this->get(route('suite.exams.attempt', $examId))->assertForbidden();
+        $this->post(route('suite.exams.submit', $examId), ['answers' => [$q1 => 'B']])->assertForbidden();
+
+        // Staff can review the exam, but submissions must use a student in its class.
+        $this->actingAs($teacher)->post(route('suite.exams.submit', $examId), [
+            'student_id' => $otherClassStudentId,
+            'answers' => [$q1 => 'B'],
+        ])->assertForbidden();
+
         // 6. Staff review sees both peer and learner attempts
         $this->actingAs($teacher)
             ->get(route('suite.exams.attempt', $examId))

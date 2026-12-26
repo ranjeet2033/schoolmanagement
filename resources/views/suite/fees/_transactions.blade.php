@@ -52,7 +52,7 @@
             </div>
             <span class="badge" style="background:#eef2ff;color:#4f46e5">{{ number_format($allFees->total()) }} records</span>
         </header>
-        <x-erp-datatable-toolbar table-id="tx-table" placeholder="Filter visible rows..." :initial-search="''" />
+        <x-erp-datatable-toolbar table-id="tx-table" placeholder="Filter visible rows..." :server-per-page="$allFees->perPage()" />
         <div class="table-wrap">
             <table id="tx-table">
                 <thead>
@@ -121,10 +121,7 @@
                                     @if($isPaid)
                                         <a class="button" style="background:#0891b2;color:#fff;min-height:28px;padding:3px 9px;font-size:11px" href="{{ route('suite.fees.workspace', ['tab' => 'collect', 'student_id' => $f->student_id]) }}">Receipt</a>
                                         @if(auth()->user()->hasPermission('records.write'))
-                                            <form method="post" action="{{ route('suite.fees.revert', $f->id) }}" style="display:inline" onsubmit="return confirm('Reverse payment for {{ addslashes($f->name) }}?')">
-                                                @csrf
-                                                <button type="submit" class="button secondary" style="min-height:28px;padding:3px 9px;font-size:11px;color:#dc2626;border-color:#fecaca">Reverse</button>
-                                            </form>
+                                            <button type="button" data-fee-reversal="{{ route('suite.fees.revert', $f->id) }}" class="button secondary" style="min-height:28px;padding:3px 9px;font-size:11px;color:#dc2626;border-color:#fecaca">Reverse</button>
                                         @endif
                                     @elseif(auth()->user()->hasPermission('records.write'))
                                         <a class="button" style="background:#4f46e5;color:#fff;min-height:28px;padding:3px 9px;font-size:11px" href="{{ route('suite.fees.workspace', ['tab' => 'collect', 'student_id' => $f->student_id]) }}">Collect</a>
@@ -212,7 +209,7 @@
             </div>
             <span class="badge" style="background:#eef2ff;color:#4f46e5">{{ number_format($allFees->total()) }} records</span>
         </header>
-        <x-erp-datatable-toolbar table-id="onl-table" placeholder="Filter visible rows..." :initial-search="''" />
+        <x-erp-datatable-toolbar table-id="onl-table" placeholder="Filter visible rows..." :server-per-page="$allFees->perPage()" />
         <div class="table-wrap">
             <table id="onl-table">
                 <thead>
@@ -278,9 +275,7 @@
                                         <a href="{{ route('suite.fees.workspace', ['tab' => 'collect', 'student_id' => $f->student_id]) }}" title="Review Ledger" class="button secondary" style="min-height:28px;padding:3px 9px;color:#4f46e5;border-color:#c7d2fe">Ledger</a>
                                     </div>
                                 @elseif($isPaid && auth()->user()->hasPermission('records.write'))
-                                    <form method="post" action="{{ route('suite.fees.revert', $f->id) }}" style="display:inline" onsubmit="return confirm('Reverse verified payment for {{ addslashes($f->name) }}?')">@csrf
-                                        <button type="submit" class="button secondary" style="min-height:28px;padding:3px 9px;font-size:11px;color:#dc2626;border-color:#fecaca">Reverse</button>
-                                    </form>
+                                    <button type="button" data-fee-reversal="{{ route('suite.fees.revert', $f->id) }}" class="button secondary" style="min-height:28px;padding:3px 9px;font-size:11px;color:#dc2626;border-color:#fecaca">Reverse</button>
                                 @else
                                     <span style="color:#16a34a;font-weight:700;font-size:12px">✓ Paid</span>
                                 @endif
@@ -387,7 +382,7 @@
 
     <section class="card">
         <header class="card-header" style="min-height:50px;background:#f8fafc"><div><h2 style="font-size:14.5px">Fee Challans</h2></div></header>
-        <x-erp-datatable-toolbar table-id="chl-table" placeholder="Search challans..." :initial-search="request('q', '')" />
+        <x-erp-datatable-toolbar table-id="chl-table" placeholder="Filter visible rows..." :server-per-page="$allFees->perPage()" />
         <div class="table-wrap">
             <table id="chl-table">
                 <thead><tr><th>#</th><th>Challan No</th><th>Student</th><th>Admission No</th><th>Class</th><th>Type</th><th>Amount</th><th>Due Date</th><th>Status</th><th>Actions</th></tr></thead>
@@ -497,3 +492,5 @@
     });
     </script>
 @endif
+
+

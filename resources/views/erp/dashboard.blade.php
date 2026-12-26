@@ -51,12 +51,17 @@
         <span>Revenue This Month</span>
         <svg class="kpi-spark" viewBox="0 0 120 28" preserveAspectRatio="none"><path d="M0 20 Q 35 16, 70 18 T 120 12" fill="none" stroke="#0d9488" stroke-width="2.5"/></svg>
     </a>
-    <a class="card stat" href="{{ route('platform.team') }}">
+    @php $onlineUsersLink = auth()->user()->hasPermission('platform.team'); @endphp
+    @if($onlineUsersLink)
+        <a class="card stat" href="{{ route('platform.team') }}">
+    @else
+        <div class="card stat">
+    @endif
         <div class="stat-top"><span class="tile-icon violet"><x-erp-icon name="users"/></span><span class="live-pill" style="padding:2px 8px;font-size:10px"><span class="live-dot"></span> Live</span></div>
         <strong>{{ number_format($onlineUsers) }}</strong>
         <span>Online Right Now</span>
         <svg class="kpi-spark" viewBox="0 0 120 28" preserveAspectRatio="none"><path d="M0 22 L 40 22 L 60 12 L 80 22 L 120 22" fill="none" stroke="#6366f1" stroke-width="2.5"/></svg>
-    </a>
+    @if($onlineUsersLink)</a>@else</div>@endif
     <a class="card stat" href="{{ route('platform.billing') }}">
         <div class="stat-top"><span class="tile-icon rose"><x-erp-icon name="file"/></span><x-erp-icon name="arrow"/></div>
         <strong>{{ number_format($pendingOrdersCount) }}</strong>
@@ -201,6 +206,7 @@
     </section>
 </div>
 
+@if(auth()->user()->hasPermission('platform.settings'))
 <div class="grid-2">
     <section class="card">
         <header class="card-header"><div><h2>System Health</h2><p>{{ config('database.connections.mysql.database', 'schoolAdmin') }}</p></div><a href="{{ route('platform.settings') }}" class="text-link">Health Center</a></header>
@@ -228,4 +234,6 @@
         </div>
     </section>
 </div>
+@endif
 @endsection
+

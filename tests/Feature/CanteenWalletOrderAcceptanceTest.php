@@ -70,6 +70,24 @@ class CanteenWalletOrderAcceptanceTest extends TestCase
         ]);
     }
 
+    public function test_wallet_search_and_export_match_student_names_within_the_current_school(): void
+    {
+        $this->actingAs($this->accountantA);
+        $this->get(route('erp.index', ['module' => 'canteen_wallets', 'q' => 'Alpha Buyer']))
+            ->assertOk()->assertSee('Alpha Buyer');
+
+        $this->get(route('erp.index', ['module' => 'canteen_wallets', 'q' => 'Beta Buyer']))
+            ->assertOk()->assertSee('No records found.');
+
+        $response = $this->get(route('erp.export', ['module' => 'canteen_wallets', 'q' => 'Alpha Buyer']));
+        $response->assertDownload('canteen_wallets.csv');
+        $this->assertStringContainsString('Alpha Buyer', $response->streamedContent());
+
+        $response = $this->get(route('erp.export', ['module' => 'canteen_wallets', 'q' => 'Beta Buyer']));
+        $response->assertDownload('canteen_wallets.csv');
+        $this->assertStringNotContainsString('Buyer', $response->streamedContent());
+    }
+
     public function test_two_80_rupee_purchases_on_100_wallet_settle_only_once_and_reject_invalid_or_cross_school(): void
     {
         $this->actingAs($this->accountantA);
@@ -136,11 +154,13 @@ class CanteenWalletOrderAcceptanceTest extends TestCase
         $this->assertSame(1, DB::table('canteen_orders')->where('school_id', $this->schoolA)->count());
 
         // Simulate order insert failure inside transaction -> wallet debit must roll back cleanly
-        DB::unprepared("CREATE TRIGGER fail_canteen_order BEFORE INSERT ON canteen_orders WHEN NEW.items_summary = '__FAIL_ORDER__' BEGIN SELECT RAISE(ABORT, 'Simulated order failure'); END;");
-
+        DB::connection()->beforeExecuting(function (string $sql, array $bindings) {
+            if (preg_match('/^insert into [`"]?canteen_orders\b/i', $sql)) {
+                throw new QueryException(DB::getDefaultConnection(), $sql, $bindings, new \RuntimeException('Simulated order failure'));
+            }
+        });
+        $this->withoutExceptionHandling();
         try {
-            $this->withoutExceptionHandling();
-            $this->expectException(QueryException::class);
             $this->post(route('suite.canteen.charge'), [
                 'student_id' => $this->studentA,
                 'items_summary' => '__FAIL_ORDER__',
@@ -148,8 +168,9 @@ class CanteenWalletOrderAcceptanceTest extends TestCase
                 'payment_mode' => 'Campus Wallet',
                 'idempotency_key' => 'fail-order-key',
             ]);
-        } finally {
-            DB::unprepared('DROP TRIGGER IF EXISTS fail_canteen_order');
+            $this->fail('The simulated database write should have failed.');
+        } catch (QueryException $exception) {
+            $this->assertStringContainsString('Simulated order failure', $exception->getMessage());
         }
 
         // Balance must still be ₹70.00 and only the 1 previous order exists
@@ -211,3 +232,5 @@ class CanteenWalletOrderAcceptanceTest extends TestCase
             ->assertSee('Veg Thali');
     }
 }
+
+

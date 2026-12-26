@@ -147,7 +147,7 @@
             <div class="skpi-top"><span>COLLECTED</span><span class="skpi-ico"><x-erp-icon name="wallet"/></span></div>
             <strong>₹{{ number_format($collectedFees, 0) }}</strong>
         </a>
-        <a class="skpi-card" style="background:{{ $dueFees > 0 ? 'linear-gradient(135deg,#dc2626,#ef4444)' : 'linear-gradient(135deg,#334155,#475569)' }}" href="{{ route('suite.fees.workspace', ['tab' => $du->hasPermission('records.write') ? 'collect' : 'dues']) }}">
+        <a class="skpi-card" style="background:{{ $dueFees > 0 ? 'linear-gradient(135deg,#dc2626,#ef4444)' : 'linear-gradient(135deg,#334155,#475569)' }}" href="{{ route('suite.fees.workspace', ['tab' => $du->hasPermission('records.write') ? 'collect' : 'due']) }}">
             <div class="skpi-top"><span>FEES DUE (ALL YEARS)</span>@if($dueFees > 0)<span class="skpi-crit">CRITICAL</span>@else<span class="skpi-ico"><x-erp-icon name="check"/></span>@endif</div>
             <strong>₹{{ number_format($dueFees, 0) }}</strong>
         </a>
@@ -528,3 +528,4 @@ document.getElementById('school-qa-search')?.addEventListener('input', (e) => {
 });
 </script>
 @endsection
+

@@ -227,5 +227,21 @@ class ReadOnlyButtonsAndOptionalPickersAcceptanceTest extends TestCase
         $csvKb = $exportKb->streamedContent();
         $this->assertStringContainsString('Global FAQ', $csvKb);
         $this->assertStringContainsString('Alpha School', $csvKb);
+
+        $this->put(route('erp.update', ['kb_articles', $selectedKbId]), [
+            'school_id' => '',
+            'category' => 'Admissions',
+            'name' => 'Alpha FAQ',
+            'answer' => 'Alpha specific.',
+            'status' => 'Published',
+        ])->assertSessionHasErrors('school_id');
+        $this->assertDatabaseHas('kb_articles', ['id' => $selectedKbId, 'school_id' => $this->schoolId]);
+
+        $this->actingAs($this->schoolAdmin)
+            ->get(route('erp.index', ['module' => 'kb_articles', 'edit' => $blankKbId]))
+            ->assertForbidden();
+        $this->delete(route('erp.delete', ['kb_articles', $blankKbId]))->assertForbidden();
+        $this->assertDatabaseHas('kb_articles', ['id' => $blankKbId, 'school_id' => null]);
     }
 }
+

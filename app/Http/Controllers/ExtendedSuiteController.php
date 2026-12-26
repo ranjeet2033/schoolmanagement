@@ -397,6 +397,8 @@ class ExtendedSuiteController extends Controller
         }
 
         $isStaffReviewer = $user && !$user->isStudentParent() && $user->hasPermission('records.write');
+        abort_if($user?->isStudentParent() && $exam->status === 'Draft', 403, 'This exam has not been published.');
+        $canSubmit = $isStaffReviewer || ($user?->isStudentParent() && $exam->status === 'Published');
 
         if ($user && $user->isStudentParent()) {
             $linkedIds = $user->linkedStudentIds() ?? [];
@@ -440,7 +442,7 @@ class ExtendedSuiteController extends Controller
             ->latest('online_exam_attempts.id')
             ->get();
 
-        return view('suite.exam-attempt', compact('exam', 'questions', 'students', 'attempts', 'isStaffReviewer'));
+        return view('suite.exam-attempt', compact('exam', 'questions', 'students', 'attempts', 'isStaffReviewer', 'canSubmit'));
     }
 
     public function examSubmit(Request $request, int $id)
@@ -455,6 +457,7 @@ class ExtendedSuiteController extends Controller
         $isStaffReviewer = $user && !$user->isStudentParent() && $user->hasPermission('records.write');
 
         if ($user && $user->isStudentParent()) {
+            abort_unless($exam->status === 'Published', 403, 'This exam is not accepting submissions.');
             $linkedIds = $user->linkedStudentIds() ?? [];
             $eligibleStudents = empty($linkedIds)
                 ? collect()
@@ -488,10 +491,11 @@ class ExtendedSuiteController extends Controller
             $validStudent = DB::table('students')
                 ->where('id', $targetStudentId)
                 ->where('school_id', $exam->school_id)
+                ->when($exam->class_id, fn ($query) => $query->where('class_id', $exam->class_id))
                 ->whereNull('deleted_at')
                 ->exists();
             if (!$validStudent) {
-                abort(403, 'Selected student does not belong to this exam school.');
+                abort(403, 'Selected student is not eligible for this exam.');
             }
         }
 
@@ -1973,6 +1977,7 @@ class ExtendedSuiteController extends Controller
     public function smartAttendance(Request $request)
     {
         $sid = \App\Support\SchoolContext::resolve();
+        $checkinSchools = $sid === null ? DB::table('schools')->orderBy('name')->pluck('name', 'id') : collect();
         $students = DB::table('students')->when($sid, fn ($q) => $q->where('school_id', $sid))->whereNull('deleted_at')->orderBy('name')->get();
         $devices = DB::table('biometric_devices')->when($sid, fn ($q) => $q->where('school_id', $sid))->orderBy('name')->get();
 
@@ -2027,7 +2032,7 @@ class ExtendedSuiteController extends Controller
             ? $students->filter(fn ($s) => stripos((string) $s->name, $q) !== false || stripos((string) $s->admission, $q) !== false)->take(24)
             : $students->take(24);
 
-        return view('suite.smart-attendance', compact('students', 'passStudents', 'devices', 'logs', 'summary'));
+        return view('suite.smart-attendance', compact('students', 'passStudents', 'devices', 'logs', 'summary', 'checkinSchools'));
     }
 
     public function qrCheckin(Request $request)
@@ -2036,6 +2041,7 @@ class ExtendedSuiteController extends Controller
             'admission' => 'required|string|max:120',
             'punch_mode' => 'required|in:QR,Fingerprint,Face',
             'device_serial' => 'nullable|string|max:80',
+            'school_id' => 'nullable|integer|exists:schools,id',
         ]);
 
         $admission = trim((string) $data['admission']);
@@ -2044,11 +2050,20 @@ class ExtendedSuiteController extends Controller
         }
 
         $sid = \App\Support\SchoolContext::resolve();
-        $student = DB::table('students')
-            ->when($sid, fn ($q) => $q->where('school_id', $sid))
+        $selectedSchool = isset($data['school_id']) ? (int) $data['school_id'] : null;
+        abort_if($sid !== null && $selectedSchool !== null && $selectedSchool !== $sid, 403);
+        $schoolId = $sid ?? $selectedSchool;
+        $matches = DB::table('students')
+            ->when($schoolId, fn ($q) => $q->where('school_id', $schoolId))
             ->where('admission', $admission)
             ->whereNull('deleted_at')
-            ->first();
+            ->limit(2)
+            ->get();
+
+        if ($matches->count() > 1) {
+            return back()->withInput()->withErrors(['qr' => 'This admission number is used by multiple schools. Choose a school before checking in.']);
+        }
+        $student = $matches->first();
 
         if (!$student && $sid !== null) {
             $existsElsewhere = DB::table('students')

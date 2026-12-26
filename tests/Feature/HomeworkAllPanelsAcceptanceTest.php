@@ -154,9 +154,15 @@ class HomeworkAllPanelsAcceptanceTest extends TestCase
 
         $this->get(route('erp.index', ['module' => 'homework', 'overdue' => 1]))
             ->assertOk()
+            ->assertSee(route('erp.export', ['module' => 'homework', 'overdue' => 1]))
             ->assertSee('Overdue Lab Sheet')
             ->assertSee('Overdue')
             ->assertDontSee('Fractions Practice Set');
+
+        $overdueCsv = $this->get(route('erp.export', ['module' => 'homework', 'overdue' => 1]))
+            ->assertDownload('homework.csv')->streamedContent();
+        $this->assertStringContainsString('Overdue Lab Sheet', $overdueCsv);
+        $this->assertStringNotContainsString('Fractions Practice Set', $overdueCsv);
 
         // Edit & Update
         $this->get(route('erp.index', ['module' => 'homework', 'edit' => $hw->id]))->assertOk();
@@ -235,3 +241,4 @@ class HomeworkAllPanelsAcceptanceTest extends TestCase
         ])->assertForbidden();
     }
 }
+

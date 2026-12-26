@@ -82,18 +82,28 @@
         <form method="post" action="{{ route('suite.smart-attendance.checkin') }}" id="qr-checkin-form" class="card-body">
             @csrf
             <div class="form-grid" style="grid-template-columns:1fr">
+                @if($checkinSchools->isNotEmpty())
+                    <label>School
+                        <select name="school_id" id="qr-school-picker">
+                            <option value="">All schools</option>
+                            @foreach($checkinSchools as $schoolId => $schoolName)
+                                <option value="{{ $schoolId }}" @selected((string) old('school_id') === (string) $schoolId)>{{ $schoolName }}</option>
+                            @endforeach
+                        </select>
+                    </label>
+                @endif
                 @if($students->count() > 0)
                     <label>Quick Select Student
-                        <select id="qr-student-picker" onchange="if(this.value){document.getElementById('qr-admission-input').value=this.value;}">
+                        <select id="qr-student-picker">
                             <option value="">-- Choose student or scan below --</option>
                             @foreach($students as $stu)
-                                <option value="{{ $stu->admission }}">{{ $stu->name }} ({{ $stu->admission }})</option>
+                                <option value="{{ $stu->id }}" data-admission="{{ $stu->admission }}" data-school="{{ $stu->school_id }}">{{ $stu->name }} ({{ $stu->admission }}){{ isset($checkinSchools[$stu->school_id]) ? ' · '.$checkinSchools[$stu->school_id] : '' }}</option>
                             @endforeach
                         </select>
                     </label>
                 @endif
                 <label>Student Admission No / QR Payload *
-                    <input type="text" id="qr-admission-input" name="admission" list="qr-students-list" required placeholder="e.g. YUG-101">
+                    <input type="text" id="qr-admission-input" name="admission" list="qr-students-list" value="{{ old('admission') }}" required placeholder="e.g. YUG-101">
                 </label>
                 @if($students->count() > 0)
                     <datalist id="qr-students-list">
@@ -150,6 +160,7 @@
                         <form method="post" action="{{ route('suite.smart-attendance.checkin') }}">
                             @csrf
                             <input type="hidden" name="admission" value="{{ $stu->admission }}">
+                            <input type="hidden" name="school_id" value="{{ $stu->school_id }}">
                             <input type="hidden" name="punch_mode" value="QR">
                             <button type="submit" class="button secondary" style="width:100%;min-height:30px;font-size:12px">Check-in QR</button>
                         </form>
@@ -162,6 +173,14 @@
 @endif
 
 <script>
+document.getElementById('qr-student-picker')?.addEventListener('change', (event) => {
+    const option = event.target.selectedOptions[0];
+    if (!option?.dataset.admission) return;
+    document.getElementById('qr-admission-input').value = option.dataset.admission;
+    const schoolPicker = document.getElementById('qr-school-picker');
+    if (schoolPicker) schoolPicker.value = option.dataset.school;
+});
+
 let qrStream = null, qrTimer = null;
 async function toggleQrCamera() {
     const wrap = document.getElementById('qr-cam-wrap');

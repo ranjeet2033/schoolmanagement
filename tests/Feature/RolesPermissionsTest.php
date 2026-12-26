@@ -25,6 +25,13 @@ class RolesPermissionsTest extends TestCase
             $this->assertDatabaseHas('roles', ['name' => $role]);
         }
 
+        $branch = User::where('role', 'Branch Admin')->firstOrFail();
+        $dashboard = $this->actingAs($branch)->get(route('dashboard'))->assertOk();
+        $dashboard->assertSee(route('platform.schools'))->assertSee(route('platform.billing'));
+        foreach (['team', 'plans', 'addons', 'comms', 'templates', 'settings', 'api-docs'] as $page) {
+            $dashboard->assertDontSee(route('platform.'.$page));
+        }
+
         // Teacher can access students & attendance, but NOT platform.plans or fees
         $teacher = User::where('role', 'Teacher')->firstOrFail();
         $this->actingAs($teacher);
@@ -402,3 +409,4 @@ class RolesPermissionsTest extends TestCase
             ->assertDontSee('Other Tuition Fee');
     }
 }
+

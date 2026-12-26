@@ -117,6 +117,23 @@ class PromotionsAndQrAttendanceAcceptanceTest extends TestCase
         $this->assertNotNull(DB::table('student_promotions')->where('id', $promoAB)->value('undone_at'));
     }
 
+    public function test_platform_qr_checkin_requires_school_when_admission_numbers_match(): void
+    {
+        $owner = User::factory()->create();
+        $payload = ['admission' => 'QR: SHARED-101', 'punch_mode' => 'QR'];
+        $this->actingAs($owner)->post(route('suite.smart-attendance.checkin'), $payload)
+            ->assertSessionHasErrors('qr');
+        $this->assertDatabaseCount('attendance', 0);
+        $this->assertDatabaseCount('biometric_logs', 0);
+
+        $this->withSession(['errors' => null])
+            ->post(route('suite.smart-attendance.checkin'), $payload + ['school_id' => $this->schoolB])
+            ->assertRedirect()->assertSessionHasNoErrors();
+        $this->assertDatabaseCount('attendance', 1);
+        $this->assertDatabaseHas('attendance', ['student_id' => $this->studentB, 'status' => 'Present']);
+        $this->assertDatabaseHas('biometric_logs', ['student_id' => $this->studentB, 'punch_mode' => 'QR']);
+    }
+
     public function test_qr_attendance_resolves_shared_admission_in_current_school_and_writes_atomically(): void
     {
         // School B scans SHARED-101 -> marks ONLY School B student Present
@@ -133,19 +150,24 @@ class PromotionsAndQrAttendanceAcceptanceTest extends TestCase
 
         // Atomic rollback: if attendance write fails, biometric_logs must also roll back
         $this->actingAs($this->adminA);
-        DB::unprepared("CREATE TRIGGER fail_attendance_write BEFORE INSERT ON attendance BEGIN SELECT RAISE(ABORT, 'Simulated attendance failure'); END;");
+        DB::connection()->beforeExecuting(function (string $sql, array $bindings) {
+            if (preg_match('/^insert into [`"]?attendance\b/i', $sql)) {
+                throw new QueryException(DB::getDefaultConnection(), $sql, $bindings, new \RuntimeException('Simulated attendance failure'));
+            }
+        });
+        $this->withoutExceptionHandling();
         try {
-            $this->withoutExceptionHandling();
-            $this->expectException(QueryException::class);
             $this->post(route('suite.smart-attendance.checkin'), [
                 'admission' => 'SHARED-101',
                 'punch_mode' => 'QR',
             ]);
-        } finally {
-            DB::unprepared('DROP TRIGGER IF EXISTS fail_attendance_write');
+            $this->fail('The simulated database write should have failed.');
+        } catch (QueryException $exception) {
+            $this->assertStringContainsString('Simulated attendance failure', $exception->getMessage());
         }
 
         $this->assertSame(0, DB::table('biometric_logs')->where('school_id', $this->schoolA)->count());
         $this->assertSame(0, DB::table('attendance')->where('school_id', $this->schoolA)->count());
     }
 }
+

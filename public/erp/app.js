@@ -230,7 +230,7 @@ document.querySelectorAll('[data-dt-toolbar]').forEach(bar => {
 
     let currentPage = 1;
     const card = table.closest('.card') || table.parentElement;
-    const hasServerPager = !!card?.querySelector('.pagination');
+    const hasServerPager = lengthSel?.hasAttribute('data-server-page-size');
     let dtFooter = null;
     if (!hasServerPager && card) {
         dtFooter = document.createElement('div');
@@ -251,7 +251,7 @@ document.querySelectorAll('[data-dt-toolbar]').forEach(bar => {
         if (currentPage > totalPages) currentPage = totalPages;
         const start = (currentPage - 1) * limit;
         const end = start + limit;
-        const visibleSet = new Set(matched.slice(start, end));
+        const visibleSet = new Set(hasServerPager ? matched : matched.slice(start, end));
 
         allRows.forEach(tr => {
             const show = visibleSet.has(tr);
@@ -287,7 +287,18 @@ document.querySelectorAll('[data-dt-toolbar]').forEach(bar => {
         }
     }
     searchIn?.addEventListener('input', () => { currentPage = 1; applyFilterAndLimit(); });
-    lengthSel?.addEventListener('change', () => { currentPage = 1; applyFilterAndLimit(); });
+    lengthSel?.addEventListener('change', () => {
+        if (hasServerPager) {
+            const url = new URL(window.location.href);
+            url.searchParams.set('per_page', lengthSel.value);
+            url.searchParams.delete('page');
+            window.location.assign(url);
+            return;
+        }
+
+        currentPage = 1;
+        applyFilterAndLimit();
+    });
     applyFilterAndLimit();
 
     function visibleData() {
@@ -323,3 +334,20 @@ document.querySelectorAll('[data-dt-toolbar]').forEach(bar => {
     bar.querySelector('[data-dt-pdf]')?.addEventListener('click', () => window.print());
     bar.querySelector('[data-dt-print]')?.addEventListener('click', () => window.print());
 });
+
+
+const feeReversalDialog = document.getElementById('fee-reversal-dialog');
+if (feeReversalDialog) {
+    const form = feeReversalDialog.querySelector('form');
+
+    document.querySelectorAll('[data-fee-reversal]').forEach(button => {
+        button.addEventListener('click', () => {
+            form.reset();
+            form.action = button.dataset.feeReversal;
+            feeReversalDialog.showModal();
+        });
+    });
+
+    feeReversalDialog.querySelector('[data-fee-reversal-cancel]')
+        .addEventListener('click', () => feeReversalDialog.close());
+}

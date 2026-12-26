@@ -333,7 +333,7 @@
                                     <td><strong>₹{{ number_format($fBal, 2) }}</strong></td>
                                     <td>
                                         @if($isPaid && auth()->user()->hasPermission('records.write'))
-                                            <button type="submit" formaction="{{ route('suite.fees.revert', $f->id) }}" class="text-link" style="background:none;border:0;color:#d97706">Revert</button>
+                                            <button type="button" data-fee-reversal="{{ route('suite.fees.revert', $f->id) }}" class="text-link" style="background:none;border:0;color:#d97706">Revert</button>
                                         @else
                                             <span style="color:var(--muted);font-size:11px">—</span>
                                         @endif
@@ -582,6 +582,24 @@
     @include('suite.fees._slips_audit')
 @endif
 
+@if(auth()->user()->hasPermission('records.write') && in_array($tab, ['collect', 'transactions', 'online'], true))
+    <dialog id="fee-reversal-dialog" class="card" aria-labelledby="fee-reversal-title" style="width:min(420px, calc(100% - 32px));padding:0">
+        <form method="post">
+            @csrf
+            <header class="card-header"><h2 id="fee-reversal-title">Reverse fee payment</h2></header>
+            <div class="card-body">
+                <label style="display:grid;gap:6px">
+                    Reason
+                    <textarea name="reason" rows="3" maxlength="255" required autofocus></textarea>
+                </label>
+                <div class="row-actions" style="margin-top:12px;justify-content:flex-end">
+                    <button type="button" class="button secondary" data-fee-reversal-cancel>Cancel</button>
+                    <button type="submit" class="button primary">Reverse payment</button>
+                </div>
+            </div>
+        </form>
+    </dialog>
+@endif
 <style>
 .due-kpi-5{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;margin-bottom:16px}
 .due-kpi{border-radius:11px;padding:14px 16px;color:#fff;display:flex;align-items:center;justify-content:space-between;gap:10px;box-shadow:0 6px 16px rgba(15,23,42,.10)}
@@ -592,3 +610,4 @@
 @media(max-width:560px){.due-kpi-5{grid-template-columns:1fr}}
 </style>
 @endsection
+
