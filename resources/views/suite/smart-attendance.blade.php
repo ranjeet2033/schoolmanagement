@@ -131,7 +131,7 @@
                 @endif
             </div>
             <button type="submit" class="button primary" style="width:100%;margin-bottom:8px">Mark Present</button>
-            <button type="button" id="qr-cam-btn" class="button secondary" style="width:100%" onclick="toggleQrCamera()">Scan QR with Camera</button>
+            <button type="button" id="qr-cam-btn" class="button secondary" style="width:100%">Scan QR with Camera</button>
             <div id="qr-cam-wrap" style="display:none;margin-top:10px">
                 <video id="qr-cam-video" playsinline muted style="width:100%;border-radius:8px;border:1px solid var(--line);background:#0f172a"></video>
                 <small id="qr-cam-status" style="display:block;color:var(--muted);margin-top:4px"></small>
@@ -181,51 +181,10 @@ document.getElementById('qr-student-picker')?.addEventListener('change', (event)
     if (schoolPicker) schoolPicker.value = option.dataset.school;
 });
 
-let qrStream = null, qrTimer = null;
-async function toggleQrCamera() {
-    const wrap = document.getElementById('qr-cam-wrap');
-    const video = document.getElementById('qr-cam-video');
-    const status = document.getElementById('qr-cam-status');
-    const btn = document.getElementById('qr-cam-btn');
-    if (qrStream) {
-        clearInterval(qrTimer);
-        qrStream.getTracks().forEach(t => t.stop());
-        qrStream = null;
-        wrap.style.display = 'none';
-        btn.textContent = 'Scan QR with Camera';
-        return;
-    }
-    if (!('BarcodeDetector' in window) || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        wrap.style.display = 'block';
-        video.style.display = 'none';
-        status.textContent = 'Camera QR scanner is not supported in this browser. Use Quick Select or enter Admission ID above.';
-        return;
-    }
-    try {
-        qrStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
-        video.style.display = 'block';
-        video.srcObject = qrStream;
-        await video.play();
-        wrap.style.display = 'block';
-        btn.textContent = 'Stop Camera';
-        status.textContent = 'Point camera at a student QR pass...';
-        const detector = new BarcodeDetector({ formats: ['qr_code'] });
-        qrTimer = setInterval(async () => {
-            if (!qrStream || video.readyState < 2) return;
-            try {
-                const codes = await detector.detect(video);
-                if (codes.length > 0 && codes[0].rawValue) {
-                    document.getElementById('qr-admission-input').value = codes[0].rawValue.trim();
-                    toggleQrCamera();
-                    document.getElementById('qr-checkin-form').submit();
-                }
-            } catch (e) {}
-        }, 350);
-    } catch (err) {
-        wrap.style.display = 'block';
-        video.style.display = 'none';
-        status.textContent = 'Camera access denied or unavailable. Use Quick Select or enter Admission ID.';
-    }
-}
 </script>
+@if($canWrite)
+<script src="{{ asset('erp/vendor/jsqr/jsQR.js') }}" defer></script>
+<script src="{{ asset('erp/qr-camera.js') }}?v={{ filemtime(public_path('erp/qr-camera.js')) }}" defer></script>
+@endif
 @endsection
+
